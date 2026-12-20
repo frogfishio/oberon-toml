@@ -1,0 +1,158 @@
+MODULE Main;
+IMPORT T := TOML, A := Arena;
+
+PROCEDURE Append(VAR data: ARRAY OF BYTE; VAR n: INTEGER; text: STRING);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO LEN(text)-1 DO data[n] := ORD(text[i]); INC(n) END END Append;
+PROCEDURE Line(VAR data: ARRAY OF BYTE; VAR n: INTEGER; text: STRING);
+BEGIN Append(data, n, text); data[n] := 13; data[n+1] := 10; INC(n, 2) END Line;
+
+PROCEDURE Feed3(VAR r: T.Reader; VAR d: T.Document; VAR pool: A.Handle;
+                data: ARRAY OF BYTE; n: INTEGER; VAR scratch: ARRAY OF BYTE; VAR report: T.Report): INTEGER;
+VAR chunk: ARRAY 3 OF BYTE; i, j, count, pos, status: INTEGER;
+BEGIN
+  i := 0; status := T.NeedInput;
+  WHILE (i < n) & (status = T.NeedInput) DO
+    count := n-i; IF count > 3 THEN count := 3 END;
+    FOR j := 0 TO count-1 DO chunk[j] := data[i+j] END;
+    pos := 0; status := T.Feed(r, d, pool, chunk, pos, count, scratch, report);
+    INC(i, pos)
+  END
+RETURN status END Feed3;
+
+PROCEDURE Reject(text: STRING; expected: INTEGER);
+VAR l: T.Limits; r: T.Reader; d: T.Document; a: A.Handle; report: T.Report;
+    input: ARRAY 64 OF BYTE; scratch: ARRAY 4096 OF BYTE; n: INTEGER;
+BEGIN
+  T.Defaults(l); ASSERT(A.Open(a, 8192) = A.Ok); ASSERT(T.Begin(r, d, a, l, report) = T.Ok);
+  n := 0; Line(input, n, text); ASSERT(Feed3(r, d, a, input, n, scratch, report) = expected);
+  ASSERT(A.Used(a) = 0); ASSERT(A.Release(a) = A.Ok)
+END Reject;
+
+PROCEDURE LineLimit;
+VAR l: T.Limits; r: T.Reader; d: T.Document; a: A.Handle; report: T.Report;
+    input: ARRAY 16 OF BYTE; scratch: ARRAY 4096 OF BYTE; n: INTEGER;
+BEGIN
+  T.Defaults(l); l.lineBytes := 5; ASSERT(A.Open(a, 8192) = A.Ok);
+  ASSERT(T.Begin(r, d, a, l, report) = T.Ok); n := 0; Line(input, n, "long = 2");
+  ASSERT(Feed3(r, d, a, input, n, scratch, report) = T.TooLarge);
+  ASSERT((report.line = 1) & (report.column = 6) & (report.offset = 5));
+  ASSERT(A.Release(a) = A.Ok)
+END LineLimit;
+
+PROCEDURE LimitCase(which: INTEGER; over: BOOLEAN);
+VAR l: T.Limits; r: T.Reader; d: T.Document; a: A.Handle; report: T.Report;
+    input: ARRAY 64 OF BYTE; scratch: ARRAY 4096 OF BYTE; n, code: INTEGER;
+BEGIN
+  T.Defaults(l); n := 0;
+  IF which = 1 THEN
+    Line(input, n, "x=1"); l.inputBytes := n; IF over THEN DEC(l.inputBytes) END
+  ELSIF which = 2 THEN
+    l.entries := 1; Line(input, n, "x=1"); IF over THEN Line(input, n, "y=2") END
+  ELSIF which = 3 THEN
+    l.keyBytes := 1; IF over THEN Line(input, n, "xy=1") ELSE Line(input, n, "x=1") END
+  ELSE
+    l.valueBytes := 1; Append(input, n, "x="); input[n] := 34; INC(n); input[n] := 97; INC(n);
+    IF over THEN input[n] := 98; INC(n) END;
+    input[n] := 34; INC(n); input[n] := 10; INC(n)
+  END;
+  ASSERT(A.Open(a, 8192) = A.Ok); ASSERT(T.Begin(r, d, a, l, report) = T.Ok);
+  code := Feed3(r, d, a, input, n, scratch, report);
+  IF over THEN ASSERT(code = T.TooLarge); ASSERT(A.Used(a) = 0)
+  ELSE ASSERT(code = T.NeedInput); ASSERT(T.Finish(r, d, a, scratch, report) = T.End) END;
+  ASSERT(A.Release(a) = A.Ok)
+END LimitCase;
+
+PROCEDURE BadEscape;
+VAR l: T.Limits; r: T.Reader; d: T.Document; a: A.Handle; report: T.Report;
+    input: ARRAY 16 OF BYTE; scratch: ARRAY 4096 OF BYTE; n: INTEGER;
+BEGIN
+  T.Defaults(l); ASSERT(A.Open(a, 8192) = A.Ok); ASSERT(T.Begin(r, d, a, l, report) = T.Ok);
+  n := 0; Append(input, n, "x="); input[n] := 34; INC(n); input[n] := 92; INC(n); input[n] := 113; INC(n); input[n] := 34; INC(n); input[n] := 10; INC(n);
+  ASSERT(Feed3(r, d, a, input, n, scratch, report) = T.Syntax);
+  ASSERT((report.line = 1) & (report.column = 5) & (report.offset = 4));
+  ASSERT(A.Release(a) = A.Ok)
+END BadEscape;
+
+PROCEDURE main(): INTEGER;
+VAR limits: T.Limits; r, otherReader, thirdReader: T.Reader; d, otherDoc, freshDoc, thirdDoc: T.Document;
+    a, b, tiny: A.Handle; report: T.Report; input: ARRAY 256 OF BYTE;
+    scratch: ARRAY 4096 OF BYTE; out: ARRAY 8 OF BYTE;
+    n, i, pos, value, used, status: INTEGER; flag: BOOLEAN;
+BEGIN
+  T.Defaults(limits); ASSERT(A.Open(a, 65536) = A.Ok); ASSERT(A.Open(b, 65536) = A.Ok);
+  ASSERT(T.Begin(r, d, a, limits, report) = T.Ok);
+  value := 99; ASSERT((T.GetInt(d, a, "port", value) = T.InvalidState) & (value = 99));
+  n := 0; Line(input, n, "port = 8080"); Line(input, n, "x = 1");
+  ASSERT(Feed3(r, d, a, input, n, scratch, report) = T.NeedInput);
+  ASSERT(T.Finish(r, d, a, scratch, report) = T.End);
+  FOR i := 0 TO 4095 DO scratch[i] := 0 END;
+  ASSERT((T.GetInt(d, a, "port", value) = T.Ok) & (value = 8080));
+  ASSERT(T.Begin(otherReader, otherDoc, b, limits, report) = T.Ok);
+  n := 0; Line(input, n, "port = 8080"); Line(input, n, "x = 1"); Line(input, n, "  port = 2");
+  ASSERT(Feed3(otherReader, otherDoc, b, input, n, scratch, report) = T.Duplicate);
+  ASSERT((report.line = 3) & (report.column = 3) & (report.offset = 22) & (report.previousLine = 1) & (report.previousColumn = 1) & (report.previousOffset = 0));
+  ASSERT((T.GetInt(d, a, "port", value) = T.Ok) & (value = 8080));
+  ASSERT(A.Used(b) = 0);
+  ASSERT(T.Begin(otherReader, otherDoc, b, limits, report) = T.Ok);
+  n := 0; Append(input, n, "name = "); input[n] := 34; INC(n); Append(input, n, "a#b"); input[n] := 34; INC(n); input[n] := 13; input[n+1] := 10; INC(n, 2);
+  Line(input, n, "literal = 'x#y'");
+  input[n] := 34; input[n+1] := 34; INC(n, 2); Append(input, n, " = true");
+  ASSERT(Feed3(otherReader, otherDoc, b, input, n, scratch, report) = T.NeedInput);
+  ASSERT(T.Finish(otherReader, otherDoc, b, scratch, report) = T.End);
+  used := 0; ASSERT(T.CopyString(otherDoc, b, "name", out, used) = T.Ok);
+  ASSERT((used = 3) & (out[0] = 97) & (out[1] = 35) & (out[2] = 98));
+  used := 0; ASSERT(T.CopyString(otherDoc, b, "literal", out, used) = T.Ok);
+  ASSERT((used = 3) & (out[0] = 120) & (out[1] = 35) & (out[2] = 121));
+  value := 123; ASSERT((T.GetInt(otherDoc, b, "missing", value) = T.Missing) & (value = 123));
+  ASSERT((T.GetInt(otherDoc, b, "name", value) = T.WrongType) & (value = 123));
+  flag := FALSE; ASSERT((T.GetBool(otherDoc, b, "name", flag) = T.WrongType) & ~flag);
+  ASSERT(T.GetBool(otherDoc, b, "", flag) = T.Ok); ASSERT(flag);
+  used := 7; out[7] := 99; ASSERT(T.CopyString(otherDoc, b, "name", out, used) = T.NoSpace);
+  ASSERT((used = 7) & (out[7] = 99));
+  ASSERT(A.Reset(b) = A.Ok); value := 99;
+  ASSERT((T.GetInt(otherDoc, b, "x", value) = T.Expired) & (value = 99));
+  otherDoc := freshDoc;
+  ASSERT(T.Begin(otherReader, otherDoc, b, limits, report) = T.Ok);
+  ASSERT(T.Begin(thirdReader, thirdDoc, b, limits, report) = T.InvalidState);
+  pos := 0; input[0] := 49;
+  ASSERT(T.Feed(r, otherDoc, b, input, pos, 1, scratch, report) = T.InvalidState);
+  ASSERT((pos = 0) & (A.Used(b) = 1));
+  ASSERT(T.Finish(otherReader, otherDoc, b, scratch, report) = T.End);
+  ASSERT(A.Reset(b) = A.Ok); otherDoc := freshDoc;
+  ASSERT(T.Begin(otherReader, otherDoc, b, limits, report) = T.Ok);
+  n := 0; Line(input, n, "port = 1"); input[n] := 34; INC(n); input[n] := 92; INC(n);
+  Append(input, n, "u0070ort"); input[n] := 34; INC(n); Append(input, n, " = 2");
+  ASSERT(Feed3(otherReader, otherDoc, b, input, n, scratch, report) = T.NeedInput);
+  ASSERT(T.Finish(otherReader, otherDoc, b, scratch, report) = T.Duplicate);
+  ASSERT((report.line = 2) & (report.previousLine = 1));
+  ASSERT(A.Used(b) = 0); otherDoc := freshDoc;
+  ASSERT(T.Begin(otherReader, otherDoc, b, limits, report) = T.Ok);
+  input[0] := 35; input[1] := 32; input[2] := 192; input[3] := 10; n := 4;
+  ASSERT(Feed3(otherReader, otherDoc, b, input, n, scratch, report) = T.BadUTF8);
+  ASSERT((report.line = 1) & (report.column = 3) & (report.offset = 2));
+  otherDoc := freshDoc; ASSERT(T.Begin(otherReader, otherDoc, b, limits, report) = T.Ok);
+  input[0] := 35; input[1] := 0; input[2] := 10; n := 3;
+  ASSERT(Feed3(otherReader, otherDoc, b, input, n, scratch, report) = T.Syntax);
+  ASSERT((report.column = 2) & (report.offset = 1));
+  otherDoc := freshDoc; ASSERT(T.Begin(otherReader, otherDoc, b, limits, report) = T.Ok);
+  n := 0; Line(input, n, "low = -9223372036854775808"); Line(input, n, "high = 9223372036854775807");
+  ASSERT(Feed3(otherReader, otherDoc, b, input, n, scratch, report) = T.NeedInput);
+  ASSERT(T.Finish(otherReader, otherDoc, b, scratch, report) = T.End);
+  ASSERT((T.GetInt(otherDoc, b, "low", value) = T.Ok) & (value = (-9223372036854775807-1)));
+  ASSERT((T.GetInt(otherDoc, b, "high", value) = T.Ok) & (value = 9223372036854775807));
+  ASSERT(A.Reset(b) = A.Ok); otherDoc := freshDoc;
+  ASSERT(T.Begin(otherReader, otherDoc, b, limits, report) = T.Ok);
+  n := 0; Line(input, n, "bad = 1__0"); ASSERT(Feed3(otherReader, otherDoc, b, input, n, scratch, report) = T.Syntax);
+  otherDoc := freshDoc; ASSERT(T.Begin(otherReader, otherDoc, b, limits, report) = T.Ok);
+  n := 0; Line(input, n, "bad = 1.0"); ASSERT(Feed3(otherReader, otherDoc, b, input, n, scratch, report) = T.Unsupported);
+  ASSERT(A.Reset(a) = A.Ok); ASSERT(A.Release(a) = A.Ok); ASSERT(A.Release(b) = A.Ok);
+  ASSERT(A.Open(tiny, 1) = A.Ok); otherDoc := freshDoc;
+  ASSERT(T.Begin(otherReader, otherDoc, tiny, limits, report) = T.Ok);
+  n := 0; Line(input, n, "x = 1"); ASSERT(Feed3(otherReader, otherDoc, tiny, input, n, scratch, report) = T.StorageFull);
+  ASSERT(A.Used(tiny) = 0); ASSERT(A.Release(tiny) = A.Ok);
+  Reject("x = 0.5", T.Unsupported); Reject("x = 0e3", T.Unsupported); Reject("x = 0x10", T.Unsupported);
+  Reject("x = 01", T.Syntax); Reject("x = 0_1", T.Syntax); LineLimit; BadEscape;
+  FOR i := 1 TO 4 DO LimitCase(i, FALSE); LimitCase(i, TRUE) END
+RETURN 0 END main;
+END Main.

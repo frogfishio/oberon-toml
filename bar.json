@@ -1,0 +1,35 @@
+{
+  "format": "oberon.bar/1",
+  "promises": [
+    { "id": "LOAD", "statement": "Loads a document from any chunks or from a file, and keeps it after the input and scratch are reused.",
+      "clients": ["self", "file"], "faults": ["comment"] },
+    { "id": "REJECT", "statement": "Rejects malformed, unsupported or repeated settings, and says where, and where the first one was.",
+      "clients": ["self"], "faults": ["duplicate", "escaped-key", "unsupported"] },
+    { "id": "KEEP", "statement": "A load that fails leaves an earlier document and the caller's values as they were, and gives its storage back.",
+      "clients": ["self", "file"], "faults": ["abort", "premature"] },
+    { "id": "LIMIT", "statement": "Keeps to the limits the caller sets on input, lines, entries, keys and values.",
+      "clients": ["self"], "faults": ["entry-limit"] }
+  ],
+  "clients": [
+    { "id": "self", "package": "tests", "profiles": ["debug", "optimized"] },
+    { "id": "file", "package": "tests", "main": "examples/file/Main.ob", "profiles": ["debug", "optimized"],
+      "judge": ["sh", "tests/file-fixture.sh", "{exe}", "{scratch}"] }
+  ],
+  "faults": [
+    { "id": "comment", "file": "src/TOML.ob", "client": "self",
+      "old": "WHILE (i < length) & ~Space(data[i]) & (data[i] # 35) DO INC(i) END;\n        IF Equal", "new": "WHILE (i < length) & ~Space(data[i]) & (data[i] # 48) DO INC(i) END;\n        IF Equal", "caught": {"at": "ASSERT(Feed3(r, d, a, input, n, scratch, report) = T.NeedInput)"} },
+    { "id": "duplicate", "file": "src/TOML.ob", "client": "self",
+      "old": "IF same THEN status := Duplicate", "new": "IF FALSE THEN status := Duplicate", "caught": {"at": "ASSERT(Feed3(otherReader, otherDoc, b, input, n, scratch, report) = T.Duplicate)"} },
+    { "id": "escaped-key", "file": "src/TOML.ob", "client": "self",
+      "old": "(quote = 34) & (b = 92)", "new": "FALSE", "caught": {"at": "ASSERT(T.Finish(otherReader, otherDoc, b, scratch, report) = T.Duplicate)"} },
+    { "id": "unsupported", "file": "src/TOML.ob", "client": "self",
+      "old": "IF (digit < 0) OR (digit > 9) THEN status := Unsupported", "new": "IF (digit < 0) OR (digit > 9) THEN status := Syntax", "caught": {"at": "\"bad = 1.0\""} },
+    { "id": "abort", "file": "src/TOML.ob", "client": "self",
+      "old": "report.cleanup := Arena.Reset(pool); d := empty;", "new": "d := empty;", "caught": {"says": "Main.ob:96:"} },
+    { "id": "premature", "file": "src/TOML.ob", "client": "self",
+      "old": "IF ~d.live OR ~d.complete THEN status := InvalidState", "new": "IF ~d.live THEN status := InvalidState", "caught": {"at": "ASSERT((T.GetInt(d, a, \"port\", value) = T.InvalidState) & (value = 99))"} },
+    { "id": "entry-limit", "file": "src/TOML.ob", "client": "self",
+      "old": "(d.count = r.limits.entries)", "new": "(d.count = MaxEntries)", "caught": {"at": "IF over THEN ASSERT(code = T.TooLarge)"} }
+  ],
+  "example": { "package": "examples", "main": "examples/Main.ob", "profile": "optimized" }
+}

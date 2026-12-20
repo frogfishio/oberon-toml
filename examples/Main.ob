@@ -1,0 +1,24 @@
+MODULE Main;
+IMPORT T := TOML, A := Arena;
+
+PROCEDURE main(): INTEGER;
+VAR reader: T.Reader; doc: T.Document; limits: T.Limits;
+    report: T.Report; pool: A.Handle; input: ARRAY 12 OF BYTE;
+    scratch: ARRAY 32 OF BYTE; pos, port, i: INTEGER;
+BEGIN
+  input[0] := 112; input[1] := 111; input[2] := 114; input[3] := 116;
+  input[4] := 32; input[5] := 61; input[6] := 32; input[7] := 56;
+  input[8] := 48; input[9] := 56; input[10] := 48; input[11] := 10;
+  T.Defaults(limits); limits.lineBytes := LEN(scratch);
+  ASSERT(A.Open(pool, 1024) = A.Ok);
+  ASSERT(T.Begin(reader, doc, pool, limits, report) = T.Ok);
+  pos := 0;
+  ASSERT(T.Feed(reader, doc, pool, input, pos, 5, scratch, report) = T.NeedInput);
+  ASSERT(T.Feed(reader, doc, pool, input, pos, 12, scratch, report) = T.NeedInput);
+  ASSERT(T.Finish(reader, doc, pool, scratch, report) = T.End);
+  FOR i := 0 TO LEN(input)-1 DO input[i] := 0 END;
+  FOR i := 0 TO LEN(scratch)-1 DO scratch[i] := 0 END;
+  ASSERT((T.GetInt(doc, pool, "port", port) = T.Ok) & (port = 8080));
+  ASSERT(A.Release(pool) = A.Ok)
+RETURN 0 END main;
+END Main.

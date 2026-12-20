@@ -1,0 +1,26 @@
+MODULE Main;
+IMPORT T := TOML, A := Arena, Process;
+
+PROCEDURE main(): INTEGER;
+VAR good, bad: T.Document; first, second: A.Handle; limits: T.Limits;
+    report: T.Report; goodPath, badPath: STRING; out: ARRAY 32 OF BYTE;
+    used, port, i: INTEGER;
+BEGIN
+  ASSERT(Process.ArgumentCount() = 2);
+  ASSERT(Process.Argument(0, goodPath) = Process.Ok);
+  ASSERT(Process.Argument(1, badPath) = Process.Ok);
+  T.Defaults(limits);
+  ASSERT(A.Open(first, 8192) = A.Ok); ASSERT(A.Open(second, 8192) = A.Ok);
+  ASSERT(T.LoadFile(good, first, goodPath, limits, report) = T.Ok);
+  ASSERT((T.GetInt(good, first, "port", port) = T.Ok) & (port = 8080));
+  used := 0; ASSERT(T.CopyString(good, first, "name", out, used) = T.Ok);
+  ASSERT((used = 19) & (out[0] = 97) & (out[6] = 35) & (out[18] = 116));
+  ASSERT(T.LoadFile(bad, second, badPath, limits, report) = T.Duplicate);
+  ASSERT((report.previousLine = 1) & (report.line = 3));
+  port := -1; ASSERT((T.GetInt(good, first, "port", port) = T.Ok) & (port = 8080));
+  FOR i := 0 TO LEN(out)-1 DO out[i] := 0 END; used := 0;
+  ASSERT(T.CopyString(good, first, "name", out, used) = T.Ok);
+  ASSERT((used = 19) & (out[6] = 35));
+  ASSERT(A.Release(second) = A.Ok); ASSERT(A.Release(first) = A.Ok)
+RETURN 0 END main;
+END Main.

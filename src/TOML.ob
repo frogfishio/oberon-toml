@@ -1,0 +1,316 @@
+(* The names, the types, the errors, and the calls that read. The other parts, in src/TOML:
+   Read.ob      from the bytes to a tree of nodes, with Numbers.ob for numbers, dates and times
+   Tree.ob      that tree, and how it becomes a Value
+   Access.ob    walking through a Value, and reading it by path
+   Write.ob     a Value as text
+   Build.ob     a document, call by call
+   Change.ob    changing a document
+   Files.ob     the calls with a file
+   Gather.ob    bytes, one after the other *)
+(*! Do you need settings with lists, tables or dates? This reads the file. If defaults, environment variables and command-line
+    options have to come together, or if a key that nobody knows has to be an error, use @oberon/config, which reads TOML too. *)
+(** TOML as one plain value: read it by path, walk through it, change it, build it, write it.
+
+    `LoadFile` reads a file and `Parse` a text, in TOML 1.0 or 1.1. `GetInt(doc, "server.port", port)` and its sisters read by path,
+    and `Next` walks through a table or an array. `SetInt` and `Remove` change a document, and a `Builder` makes a new one. `Format`
+    and `SaveFile` write it, always so that a reader of TOML 1.0 understands it. Nothing has to be closed. It needs a heap.
+
+    Every call that gives a status gives Ok, which is 0, or another of the constants here. `Describe` and `Explain` put it in
+    words. *)
+MODULE TOML;
+IMPORT Strings := Text;
+
+CONST
+  (* The numbers of the statuses and of the first kinds are those of JSON.Document, YAML and CBOR.Document. *)
+  (** It worked. *)
+  Ok* = 0;
+  (** There is no value at that path. *)
+  Missing* = 1;
+  (** There is a value at that path, but of another kind, or the path goes through a value that has no parts. *)
+  WrongType* = 2;
+  (** The path is not written correctly. `Get` says how a path is written. This is a mistake in the program, not in the file. *)
+  InvalidPath* = 3;
+  (** The text is not TOML. *)
+  Syntax* = 4;
+  (** A key or a table is defined twice, or a table is added to after it is complete. *)
+  Duplicate* = 5;
+  (** The input is not UTF-8. *)
+  InvalidUTF8* = 6;
+  (** An integer that does not fit in 64 bits, or for GetReal one that a REAL cannot hold exactly. *)
+  Overflow* = 7;
+  (** The input is over one of the Limits. *)
+  TooLarge* = 8;
+  (** The Limits themselves are negative or too high. *)
+  InvalidRange* = 9;
+  (** There is not enough memory for the values. *)
+  NoSpace* = 10;
+  (** There is no such file. *)
+  FileMissing* = 11;
+  (** The file cannot be read. *)
+  CannotRead* = 12;
+  (** The calls of a Builder do not fit together, such as a value in a table without a key, or nothing was read into a Value. *)
+  InvalidState* = 15;
+  (** A date or a time that does not exist. *)
+  InvalidValue* = 16;
+  (** The file cannot be written. The old one, if there was one, is as it was. *)
+  CannotWrite* = 17;
+
+  (** The kind of a Value that nothing was read into. *)
+  None* = 0;
+  (** The kind of a table: with a [header], in braces, or made by dotted keys. It is called Map, as in CBOR.Document, so that a
+      program can treat both in the same way. `KindName` says "a table", for that is what the reader of a TOML file knows. *)
+  Map* = 1;
+  (** The kind of an array, also of an array of tables. *)
+  Array* = 2;
+  (** The kind of a text. *)
+  String* = 3;
+  (** The kind of a whole number. *)
+  Integer* = 4;
+  (** The kind of a number with a point or an exponent, and of inf and nan. *)
+  Float* = 5;
+  (** The kind of true and false. *)
+  Boolean* = 6;
+  (** The kind of a date and time with its distance from UTC, such as 2026-12-26T08:30:00Z *)
+  OffsetDateTime* = 7;
+  (** The kind of a date and time without that distance. *)
+  LocalDateTime* = 8;
+  (** The kind of a date. *)
+  LocalDate* = 9;
+  (** The kind of a time of day. *)
+  LocalTime* = 10;
+
+  (** The highest value of `bytes` and `text` in Limits: 1 GiB. *)
+  MaxBytes* = 1073741824;   (* LIMITS.md#one-gibibyte *)
+  (** The highest value of `depth` in Limits. *)
+  MaxDepth* = 1000;   (* LIMITS.md#deepest *)
+
+  (* What is wrong, for Explain. *)
+  NoReason = 0; WantKey = 1; WantEquals = 2; WantValue = 3; WantLineEnd = 4; WantQuote = 5; NeverClosed = 6;
+  Control = 7; BadEscape = 8; BadScalar = 9; BadNumber = 10; LeadingZero = 11; BadDate = 12; NoSuchDate = 13;
+  WantBracket = 14; WantBrackets = 15; WantComma = 16; WantBrace = 17; NeverEnded = 18; NeverShut = 19;
+  MultiLineKey = 20; Twice = 21; Closed = 22; ManyBytes = 23; ManyEntries = 24; TooDeep = 25; LongText = 26;
+  Denied = 30; IsDirectory = 31; BadName = 32; WriteDenied = 33; NoFolder = 34; DiskFull = 35; WantTable = 36;
+  WantsKey = 40; IsWhole = 41; KeyAlone = 42; NoOpenMap = 43; NoOpenArray = 44; NotInMap = 45; IsNone = 46; IsEmpty = 47;
+  StillOpen = 48;
+
+TYPE
+  (** A document, or any value in it: both are read in the same way. It is a plain value: a copy is independent, stays valid for as
+      long as you keep it, and nothing has to be closed. It keeps its whole document in memory. *)
+  Value* = RECORD nodes, text: BYTES; at: INTEGER END;
+
+  (** What a document may cost. Start from `Defaults`: in a new Limits all numbers are 0, and that allows nothing.
+
+      `bytes`: the size of the input, up to MaxBytes. `depth`: how many names and positions there may be in the longest path, up to
+      MaxDepth. `entries`: how many values of every kind there may be, tables and arrays too. Each takes up to 400 bytes of memory
+      while it is read. `text`: how many bytes of UTF-8 one text, key or number may have, up to MaxBytes. *)
+  Limits* = RECORD
+    bytes*: INTEGER;
+    depth*: INTEGER;
+    entries*: INTEGER;
+    text*: INTEGER
+  END;
+
+  (** What went wrong, and where. `Explain` makes a sentence of it.
+
+      `code`: the same status as the call gave. `name`: the name of a file, empty for other input. `line`, `column`: where in the
+      input, from 1, columns in characters. 0 if it is about no place. `offset`: the same place in bytes of UTF-8 from 0, or -1.
+      `key`: for Duplicate, the path that is there twice. `firstLine`, `firstColumn`: for Duplicate, where it was defined before.
+      Otherwise 0. `call`: for a mistake with a Builder, which of your calls it was, from 1. Otherwise 0. `path`: for a mistake with
+      a Builder, the table or array where it was. *)
+  Error* = RECORD
+    code*: INTEGER;
+    name*: STRING;
+    line*, column*: INTEGER;
+    offset*: INTEGER;
+    key*: STRING;
+    firstLine*, firstColumn*: INTEGER;
+    call*: INTEGER;
+    path*: STRING;
+    reason: INTEGER
+  END;
+
+  (** A date, a time or both. Parts that the kind does not have are 0.
+
+      `kind`: OffsetDateTime, LocalDateTime, LocalDate or LocalTime. `second`: 60 is possible, for a leap second. `nanos`: the part
+      of a second, 0 to 999999999. Digits after the ninth are dropped. `offsetMinutes`: for an OffsetDateTime, how far its clock is
+      ahead of UTC: 60 is +01:00, east of UTC, and -300 is -05:00. `offsetUnknown`: TRUE for one that ends in -00:00. Such a time is
+      right in UTC, and nobody says what the local clocks showed. `offsetMinutes` has to be 0 then.
+
+      The names are those of @oberon/datetime, which calculates with dates. The README shows how to go from one to the other. *)
+  DateTime* = RECORD
+    kind*: INTEGER;
+    year*, month*, day*: INTEGER;
+    hour*, minute*, second*, nanos*: INTEGER;
+    offsetMinutes*: INTEGER;
+    offsetUnknown*: BOOLEAN
+  END;
+
+(* ---- Errors ---- *)
+
+(** A status in a few words, for a message: "there is no value at that path". After a failed Parse or LoadFile, `Explain` says
+    more. *)
+PROCEDURE Describe*(status: INTEGER): STRING;
+VAR s: STRING;
+BEGIN
+  CASE status OF
+    Ok: s := "no error"
+  | Missing: s := "there is no value at that path"
+  | WrongType: s := "the value has another type"
+  | InvalidPath: s := "the path is not written correctly"
+  | Syntax: s := "this is not TOML"
+  | Duplicate: s := "a key is defined twice"
+  | InvalidUTF8: s := "this is not UTF-8"
+  | Overflow: s := "the number is out of range"
+  | TooLarge: s := "the document is larger than the limits"
+  | InvalidRange: s := "the limits are out of range"
+  | NoSpace: s := "there is not enough memory"
+  | FileMissing: s := "the file does not exist"
+  | CannotRead: s := "the file cannot be read"
+  | InvalidState: s := "the calls do not fit together"
+  | InvalidValue: s := "there is no such date or time"
+  | CannotWrite: s := "the file cannot be written"
+  ELSE s := "unknown status" END
+RETURN s
+END Describe;
+
+(* Not longer than a message should be. *)
+PROCEDURE Short(s: STRING): STRING;
+CONST Long = 200;   (* LIMITS.md#length-of-a-name *)
+BEGIN IF LEN(s) > Long THEN ASSERT(Strings.Substr(s, 0, Long, s)); s := s + "..." END
+RETURN s
+END Short;
+
+PROCEDURE Reason(err: Error): STRING;
+VAR s: STRING;
+BEGIN
+  CASE err.reason OF
+    WantKey: s := "expected a key: the letters A to Z and a to z, digits, - and _, or any text in quotes"
+  | WantEquals: s := "expected = after the key"
+  | WantValue: s := "expected a value: text in quotes, a number, a date, true, false, [ or {"
+  | WantLineEnd: s := "expected the end of the line"
+  | WantQuote: s := "expected a closing quote before the end of the line"
+  | NeverClosed: s := "expected three closing quotes for the text that starts here"
+  | Control: s := "expected a printable character or a tab, not a control character"
+  | BadEscape: s := "expected one of \\\\ \\\" \\n \\t \\r \\b \\f \\e \\xHH \\uHHHH \\UHHHHHHHH, or single quotes around the text, where a \\ is only a \\"
+  | BadScalar: s := "expected the code of a Unicode character"
+  | BadNumber: s := "expected a number, or quotes around a text"
+  | LeadingZero: s := "expected a number without a leading zero"
+  | BadDate: s := "expected a date or a time such as 2026-01-31, 08:30:00 or 2026-01-31T08:30:00Z"
+  | NoSuchDate: s := "expected a date and a time that exist"
+  | WantBracket: s := "expected ] after the name of the table"
+  | WantBrackets: s := "expected ]] after the name of the table"
+  | WantComma: s := "expected a comma or ] after the value"
+  | NeverEnded: s := "expected a closing ] for the array that starts here"
+  | WantBrace: s := "expected a comma or } after the value"
+  | NeverShut: s := "expected a closing } for the table that starts here"
+  | MultiLineKey: s := "expected a key in single quotes or one pair of double quotes, not in three"
+  | Twice, Closed:
+    s := "the key " + Short(err.key);
+    IF err.firstLine = 0 THEN s := s + " is there twice"
+    ELSE
+      s := s + " is already defined on line " + Strings.FromInt(err.firstLine);
+      IF err.reason = Closed THEN s := s + " and cannot be added to here" END
+    END
+  | ManyBytes: s := "the input is larger than the limit"
+  | ManyEntries: s := "there are more values than the limit"
+  | TooDeep: s := "this is nested deeper than the limit"
+  | LongText: s := "this text, key or number is longer than the limit"
+  | Denied: s := "no permission to read the file"
+  | IsDirectory: s := "this is a directory, not a file"
+  | BadName: s := "this is not a valid file name"
+  | WriteDenied: s := "no permission to write the file"
+  | NoFolder: s := "the folder does not exist"
+  | DiskFull: s := "there is no space left for the file"
+  | WantTable: s := "only a table can be a TOML file"
+  | WantsKey: s := "a value in a table needs a key before it"
+  | IsWhole: s := "the document is already complete"
+  | KeyAlone: s := "the key before this has no value"
+  | NoOpenMap: s := "there is no table to end here"
+  | NoOpenArray: s := "there is no array to end here"
+  | NotInMap: s := "a key belongs only in a table"
+  | IsNone: s := "nothing was read into this value"
+  | IsEmpty: s := "nothing was added"
+  | StillOpen: s := "a table or an array is not ended"
+  ELSE IF err.code = Overflow THEN s := "an integer must fit in 64 bits" ELSE s := Describe(err.code) END END
+RETURN s
+END Reason;
+
+(** The error as one sentence, with its place: "service.toml, line 3, column 1: the key server.port is already defined on line 2".
+    It can hold the name of a key, but never a value, since that could be a secret. Control characters in it are escaped, or a ? in
+    the name of a file, so it can go into a log. *)
+PROCEDURE Explain*(err: Error): STRING;
+VAR s: STRING; i: INTEGER;
+
+  PROCEDURE Add(VAR s: STRING; part: STRING);
+  BEGIN IF LEN(s) > 0 THEN s := s + ", " END; s := s + part
+  END Add;
+
+BEGIN
+  FOR i := 0 TO LEN(err.name) - 1 DO
+    IF IsUnsafe(ORD(err.name[i])) THEN s := s + "?" ELSE s := s + STR(err.name[i]) END
+  END;
+  IF err.line > 0 THEN Add(s, "line " + Strings.FromInt(err.line) + ", column " + Strings.FromInt(err.column))
+  ELSIF err.call > 0 THEN Add(s, "call " + Strings.FromInt(err.call)) END;
+  IF err.path # "" THEN Add(s, "in " + Short(err.path)) END;
+  IF LEN(s) > 0 THEN s := s + ": " END
+RETURN s + Reason(err)
+END Explain;
+
+PROCEDURE Refuse(VAR err: Error; code, reason: INTEGER);
+VAR blank: Error;
+BEGIN blank.name := err.name; blank.code := code; blank.reason := reason; blank.offset := -1; err := blank
+END Refuse;
+
+(* ---- Parsing ---- *)
+
+(** Set the limits that `Parse`, `ParseBytes` and `LoadFile` use: 16777216 bytes, a depth of 100, 500000 values, and 16777216 bytes
+    in one text. *)
+PROCEDURE Defaults*(VAR limits: Limits);
+BEGIN limits.bytes := 16777216; limits.depth := 100; limits.entries := 500000; limits.text := 16777216   (* LIMITS.md#defaults *)
+END Defaults;
+
+PROCEDURE Fits(limits: Limits): BOOLEAN;
+RETURN (limits.bytes >= 0) & (limits.bytes <= MaxBytes) & (limits.depth >= 0) & (limits.depth <= MaxDepth) &
+       (limits.entries >= 0) & (limits.text >= 0) & (limits.text <= MaxBytes)
+END Fits;
+
+(* err has its name already. doc changes only on Ok. *)
+PROCEDURE Run(data: BYTES; limits: Limits; VAR doc: Value; VAR err: Error): INTEGER;
+VAR p: Parser;
+BEGIN
+  Refuse(err, Ok, NoReason);
+  IF LEN(data) > limits.bytes THEN Refuse(err, TooLarge, ManyBytes)
+  ELSE
+    p.src := data; p.limits := limits; ReadDocument(p);
+    IF p.status = Ok THEN Freeze(p, FALSE, doc)
+    ELSE
+      Blame(p, err); Locate(p, p.errorAt); err.offset := p.errorAt; err.line := p.line; err.column := p.column;
+      IF p.clash # NIL THEN err.firstLine := p.clash.line; err.firstColumn := p.clash.column END
+    END;
+    Release(p)
+  END
+RETURN err.code
+END Run;
+
+(** Read a document from the bytes of a UTF-8 text as `ParseBytes` does, but with your own limits. Lower them for input from
+    strangers. InvalidRange if one of them is below 0 or over its highest value. `doc` changes only on Ok. `err` is always set. *)
+PROCEDURE ParseBytesWithin*(data: BYTES; limits: Limits; VAR doc: Value; VAR err: Error): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  err.name := ""; IF Fits(limits) THEN status := Run(data, limits, doc, err) ELSE Refuse(err, InvalidRange, NoReason); status := InvalidRange END
+RETURN status
+END ParseBytesWithin;
+
+(** Read a document from the bytes of a UTF-8 text, with the limits of `Defaults`. `doc` changes only on Ok. `err` is always set. *)
+PROCEDURE ParseBytes*(data: BYTES; VAR doc: Value; VAR err: Error): INTEGER;
+VAR limits: Limits;
+BEGIN Defaults(limits)
+RETURN ParseBytesWithin(data, limits, doc, err)
+END ParseBytes;
+
+(** Read a document from a text, in TOML 1.0 or 1.1, with the limits of `Defaults`. `doc` changes only on Ok. `err` is always
+    set. *)
+PROCEDURE Parse*(text: STRING; VAR doc: Value; VAR err: Error): INTEGER;
+RETURN ParseBytes(Encoded(text), doc, err)
+END Parse;
+END TOML.

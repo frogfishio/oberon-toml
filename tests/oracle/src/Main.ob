@@ -1,0 +1,202 @@
+(* Compares @oberon/toml with two other readers: with stored answers of a third
+   party (Cases), and on documents made from a seed (Maker) with a second reader
+   written from the specification (Reference). Reference has to give the stored
+   answers too. What is valid is also written, built anew and changed.
+   With two numbers as arguments, a seed and a count, it compares that many
+   documents instead: compare 7 100000 *)
+MODULE Main;
+IMPORT TOML, Cases, Maker, Reference, Console := IO.Console, Process, SYSTEM, Text;
+
+PROCEDURE Padded(n, width: INTEGER): STRING;
+VAR s: STRING;
+BEGIN
+  s := Text.FromInt(n); WHILE LEN(s) < width DO s := "0" + s END
+RETURN s
+END Padded;
+
+PROCEDURE Moment(t: TOML.DateTime): STRING;
+VAR s: STRING;
+BEGIN
+  IF t.kind # TOML.LocalTime THEN s := Padded(t.year, 4) + "-" + Padded(t.month, 2) + "-" + Padded(t.day, 2) END;
+  IF t.kind # TOML.LocalDate THEN
+    s := s + "T" + Padded(t.hour, 2) + ":" + Padded(t.minute, 2) + ":" + Padded(t.second, 2) + "." +
+         Padded(t.nanos DIV 1000, 6)
+  END;
+  IF t.kind = TOML.OffsetDateTime THEN s := s + "+" + Text.FromInt(t.offsetMinutes) END
+RETURN s
+END Moment;
+
+(* Everything in v on one line. Each value is read by its path in doc too. *)
+PROCEDURE Shown(doc, v: TOML.Value): STRING;
+VAR s, text: STRING; item, again: TOML.Value; i, n: INTEGER; x: REAL; truth: BOOLEAN; t: TOML.DateTime;
+BEGIN
+  ASSERT(TOML.Get(doc, TOML.Path(v), again) = TOML.Ok);
+  ASSERT((TOML.Path(again) = TOML.Path(v)) & (TOML.Kind(again) = TOML.Kind(v)));
+  CASE TOML.Kind(v) OF
+    TOML.Map, TOML.Array:
+      i := 0;
+      WHILE TOML.Next(v, i, item) DO
+        IF i > 1 THEN s := s + "," END;
+        IF TOML.Kind(v) = TOML.Map THEN s := s + (TOML.Quote(TOML.Key(item)) + "=") END;
+        s := s + Shown(doc, item)
+      END;
+      ASSERT(i = TOML.Count(v));
+      IF TOML.Kind(v) = TOML.Map THEN s := "{" + s + "}" ELSE s := "[" + s + "]" END
+  | TOML.String: ASSERT(TOML.GetText(v, "", text) = TOML.Ok); s := "s" + TOML.Quote(text)
+  | TOML.Integer: ASSERT(TOML.GetInt(v, "", n) = TOML.Ok); s := Text.FromInt(n)
+  | TOML.Boolean: ASSERT(TOML.GetBool(v, "", truth) = TOML.Ok); s := Text.FromBool(truth)
+  | TOML.Float:
+      ASSERT(TOML.GetReal(v, "", x) = TOML.Ok);
+      IF x # x THEN s := "nan" ELSE s := "f" + Text.FromUIntBase(SYSTEM.VAL(UINT64, x), 16) END
+  ELSE ASSERT(TOML.GetDateTime(v, "", t) = TOML.Ok); s := Moment(t) END
+RETURN s
+END Shown;
+
+PROCEDURE Result(status: INTEGER; doc: TOML.Value; err: TOML.Error): STRING;
+VAR s: STRING;
+BEGIN
+  IF status = TOML.Ok THEN s := Shown(doc, doc)
+  ELSE
+    ASSERT((err.code = status) & (err.line > 0) & (err.column > 0) & (err.offset >= 0) & (TOML.Kind(doc) = TOML.None));
+    s := "refused"
+  END
+RETURN s
+END Result;
+
+(* ---- Writing and changing what was read ---- *)
+
+(* As it is written: a time without seconds gets them. *)
+PROCEDURE SourceOf(v: TOML.Value): STRING;
+VAR s, head, tail: STRING; i: INTEGER;
+BEGIN
+  IF TOML.Kind(v) > TOML.Array THEN
+    ASSERT(TOML.GetSource(v, "", s) = TOML.Ok);
+    IF (TOML.Kind(v) >= TOML.OffsetDateTime) & (TOML.Kind(v) # TOML.LocalDate) THEN
+      i := 5; IF TOML.Kind(v) # TOML.LocalTime THEN i := 16 END;
+      IF (LEN(s) = i) OR (s[i] # ":") THEN ASSERT(Text.Substr(s, 0, i, head) & Text.Substr(s, i, LEN(s) - i, tail)); s := head + ":00" + tail END
+    END
+  END
+RETURN s
+END SourceOf;
+
+(* The same keys, kinds and sources. The order counts in arrays, as TOML writes
+   the values of a table before its tables. *)
+PROCEDURE Same(v, w: TOML.Value): BOOLEAN;
+VAR i, k: INTEGER; item, other: TOML.Value; same: BOOLEAN;
+BEGIN
+  same := (TOML.Kind(v) = TOML.Kind(w)) & (TOML.Count(v) = TOML.Count(w)) & (SourceOf(v) = SourceOf(w)); i := 0; k := 0;
+  WHILE same & TOML.Next(v, i, item) DO
+    IF TOML.Kind(v) = TOML.Map THEN same := (TOML.Get(w, TOML.Quote(TOML.Key(item)), other) = TOML.Ok) & Same(item, other)
+    ELSE same := TOML.Next(w, k, other) & Same(item, other) END
+  END
+RETURN same
+END Same;
+
+PROCEDURE ReadsBack(doc: TOML.Value);
+VAR again: TOML.Value; err: TOML.Error; spaces: INTEGER; text: STRING;
+BEGIN
+  FOR spaces := 0 TO 2 BY 2 DO
+    text := TOML.FormatIndented(doc, spaces);
+    IF TOML.Parse(text, again, err) # TOML.Ok THEN ASSERT(Console.ErrorLine(text + TOML.Explain(err)) = 0) END;
+    ASSERT(err.code = TOML.Ok); IF ~Same(doc, again) THEN ASSERT(Console.ErrorLine(text) = 0) END; ASSERT(Same(doc, again));
+    ASSERT(TOML.FormatIndented(again, spaces) = text)
+  END
+END ReadsBack;
+
+(* v again, by the calls of the builder. *)
+PROCEDURE Copy(VAR b: TOML.Builder; v: TOML.Value);
+VAR i, n: INTEGER; item: TOML.Value; x: REAL; truth: BOOLEAN; s: STRING; t: TOML.DateTime;
+BEGIN
+  i := 0;
+  CASE TOML.Kind(v) OF
+    TOML.Map: TOML.BeginMap(b); WHILE TOML.Next(v, i, item) DO TOML.AddKey(b, TOML.Key(item)); Copy(b, item) END; TOML.EndMap(b)
+  | TOML.Array: TOML.BeginArray(b); WHILE TOML.Next(v, i, item) DO Copy(b, item) END; TOML.EndArray(b)
+  | TOML.String: ASSERT(TOML.GetText(v, "", s) = TOML.Ok); TOML.AddText(b, s)
+  | TOML.Integer: ASSERT(TOML.GetInt(v, "", n) = TOML.Ok); TOML.AddInt(b, n)
+  | TOML.Float: ASSERT(TOML.GetReal(v, "", x) = TOML.Ok); TOML.AddReal(b, x)
+  | TOML.Boolean: ASSERT(TOML.GetBool(v, "", truth) = TOML.Ok); TOML.AddBool(b, truth)
+  ELSE ASSERT(TOML.GetDateTime(v, "", t) = TOML.Ok); TOML.AddDateTime(b, t) END
+END Copy;
+
+(* Every value of v is at its path in now too, with its place in the text,
+   but for the one at path and what is in it. *)
+PROCEDURE Kept(v, now: TOML.Value; path: STRING);
+VAR i: INTEGER; item, other: TOML.Value;
+BEGIN
+  IF TOML.Path(v) # path THEN
+    ASSERT(TOML.Get(now, TOML.Path(v), other) = TOML.Ok);
+    ASSERT((TOML.Kind(other) = TOML.Kind(v)) & (SourceOf(other) = SourceOf(v)) & (TOML.Line(other) = TOML.Line(v)) & (TOML.Column(other) = TOML.Column(v)));
+    i := 0; WHILE TOML.Next(v, i, item) DO Kept(item, now, path) END
+  END
+END Kept;
+
+(* Change, put back and remove every value in v, each in its own copy. *)
+PROCEDURE Changes(doc, v: TOML.Value);
+VAR i, n: INTEGER; item, now, gone, parent: TOML.Value; path: STRING;
+BEGIN
+  i := 0;
+  WHILE TOML.Next(v, i, item) DO
+    path := TOML.Path(item); now := doc; gone := doc;
+    ASSERT(TOML.SetInt(now, path, 7) = TOML.Ok); ASSERT((TOML.GetInt(now, path, n) = TOML.Ok) & (n = 7)); Kept(doc, now, path);
+    ASSERT(TOML.Get(now, TOML.Path(v), parent) = TOML.Ok); ASSERT(TOML.Count(parent) = TOML.Count(v)); ReadsBack(now);
+    ASSERT(TOML.Set(now, path, item) = TOML.Ok); ASSERT(Shown(now, now) = Shown(doc, doc)); ASSERT(Same(now, doc));
+    ASSERT((TOML.Get(now, path, parent) = TOML.Ok) & (TOML.Line(parent) = 0) & (TOML.Column(parent) = 0));
+    ASSERT(TOML.Remove(gone, path) = TOML.Ok); ASSERT(TOML.Get(gone, TOML.Path(v), parent) = TOML.Ok); ASSERT(TOML.Count(parent) = TOML.Count(v) - 1);
+    IF TOML.Kind(v) = TOML.Map THEN ASSERT(TOML.Get(gone, path, parent) = TOML.Missing); Kept(doc, gone, path) END;
+    ReadsBack(gone); Changes(doc, item)
+  END
+END Changes;
+
+PROCEDURE Rewrite(doc: TOML.Value; want: STRING);
+VAR b: TOML.Builder; again: TOML.Value; err: TOML.Error; text: STRING;
+BEGIN
+  ReadsBack(doc); Changes(doc, doc);
+  Copy(b, doc); ASSERT(TOML.FinishValue(b, again, err) = TOML.Ok); ASSERT(Shown(again, again) = want);
+  Copy(b, doc); ASSERT(TOML.Finish(b, text, err) = TOML.Ok); ASSERT(TOML.Parse(text, again, err) = TOML.Ok); ReadsBack(again);
+  TOML.AddValue(b, doc); ASSERT(TOML.FinishValue(b, again, err) = TOML.Ok); ASSERT((Shown(again, again) = want) & Same(doc, again))
+END Rewrite;
+
+PROCEDURE Stored(text, want: STRING);
+VAR doc: TOML.Value; err: TOML.Error; got: STRING;
+BEGIN
+  got := Result(TOML.Parse(text, doc, err), doc, err);
+  IF got # want THEN ASSERT(Console.ErrorLine(text + "\n--- want " + want + "\n--- got " + got) = 0) END;
+  ASSERT(got = want);
+  got := Reference.Answer(Text.Encode(text));
+  IF got # want THEN ASSERT(Console.ErrorLine(text + "\n--- want " + want + "\n--- reference " + got) = 0) END;
+  ASSERT(want = got);
+  IF err.code = TOML.Ok THEN Rewrite(doc, want) END
+END Stored;
+
+PROCEDURE Compare(seed, count: INTEGER);
+VAR m: Maker.Maker; doc, none: TOML.Value; err: TOML.Error; data: BYTES; got, answer: STRING; i, valid, b: INTEGER;
+BEGIN
+  Maker.Start(m, seed); valid := 0;
+  FOR i := 1 TO count DO
+    data := Maker.Next(m); doc := none;
+    answer := Reference.Answer(data); got := Result(TOML.ParseBytes(data, doc, err), doc, err);
+    IF got # answer THEN
+      FOR b := 0 TO LEN(data) - 1 DO IF (data[b] >= 32) & (data[b] < 127) OR (data[b] = 10) THEN got := got + STR(CHR(data[b])) ELSE got := got + "<" + Text.FromIntBase(data[b], 16) + ">" END;
+        IF b = 0 THEN got := got + "\n" END END;
+      ASSERT(Console.ErrorLine("document " + Text.FromInt(i) + "\n--- reference " + answer + "\n--- got " + got) = 0)
+    END;
+    ASSERT(got = answer); INC(valid, ORD(err.code = TOML.Ok))
+  END;
+  (* Both kinds are there. *)
+  ASSERT((count < 100) OR (valid > count DIV 4) & (valid < count - count DIV 4));
+  ASSERT(Console.PrintLine(Text.FromInt(count) + " documents, " + Text.FromInt(valid) + " of them valid, are the same") = 0)
+END Compare;
+
+PROCEDURE Argument(i, default: INTEGER): INTEGER;
+VAR s: STRING; bad: INTEGER;
+BEGIN IF Process.Argument(i, s) = Process.Ok THEN ASSERT(Text.ParseInt(s, default, bad) = 0) END
+RETURN default
+END Argument;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  IF Argument(1, 0) = 0 THEN Cases.All(Stored) END;
+  Compare(Argument(0, 20261226), Argument(1, 2000))
+RETURN 0
+END main;
+END Main.

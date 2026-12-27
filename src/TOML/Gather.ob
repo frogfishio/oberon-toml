@@ -1,0 +1,119 @@
+MODULE TOML;
+(* Bytes, one after the other. *)
+IMPORT Bytes, Math, Managed := Bytes.Managed, Strings := Text, UTF8 := Text.UTF8;
+
+TYPE
+  (* A node of NodeSize bytes is never cut by the end of a block. *)
+  Gather = RECORD done: BYTES; block: ARRAY 8 * NodeSize OF BYTE; used: INTEGER END;   (* LIMITS.md#blocks-for-copying *)
+
+(* Hand over the only reference, so that + can extend it in place. *)
+PROCEDURE Take(VAR data: BYTES): BYTES;
+VAR result, empty: BYTES;
+BEGIN result := data; data := empty
+RETURN result
+END Take;
+
+PROCEDURE Flush(VAR g: Gather);
+BEGIN g.done := Take(g.done) + BYTES(g.block); g.used := 0
+END Flush;
+
+PROCEDURE Put(VAR g: Gather; b: INTEGER);
+BEGIN IF g.used = LEN(g.block) THEN Flush(g) END; g.block[g.used] := b; INC(g.used)
+END Put;
+
+(* So many were put. *)
+PROCEDURE Size(g: Gather): INTEGER;
+RETURN LEN(g.done) + g.used
+END Size;
+
+(* A loop of its own over two arrays is much faster than one over fields. *)
+PROCEDURE Fill(data: BYTES; from, count: INTEGER; VAR block: ARRAY OF BYTE; at: INTEGER);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO count - 1 DO block[at + i] := data[from + i] END
+END Fill;
+
+(* A part of data. *)
+PROCEDURE PutPart(VAR g: Gather; data: BYTES; start, count: INTEGER);
+VAR n: INTEGER;
+BEGIN
+  WHILE count > 0 DO
+    IF g.used = LEN(g.block) THEN Flush(g) END;
+    n := Math.Min(count, LEN(g.block) - g.used); Fill(data, start, n, g.block, g.used); INC(g.used, n); INC(start, n); DEC(count, n)
+  END
+END PutPart;
+
+PROCEDURE Gathered(VAR g: Gather): BYTES;
+VAR rest: BYTES;
+BEGIN
+  ASSERT(Managed.Freeze(g.block, g.used, rest) = Managed.Ok); g.used := 0;
+  IF LEN(g.done) > 0 THEN rest := Take(g.done) + rest END
+RETURN rest
+END Gathered;
+
+PROCEDURE PutScalar(VAR g: Gather; scalar: INTEGER);
+VAR code: ARRAY 4 OF BYTE; n, i: INTEGER;   (* LIMITS.md#fixed-by-the-standard *)
+BEGIN
+  n := 0; ASSERT(UTF8.Encode(code, n, scalar) = UTF8.Ok);
+  FOR i := 0 TO n - 1 DO Put(g, code[i]) END
+END PutScalar;
+
+PROCEDURE PutWords(VAR g: Gather; s: STRING);
+VAR i, c: INTEGER;
+BEGIN FOR i := 0 TO LEN(s) - 1 DO c := ORD(s[i]); IF c < 128 THEN Put(g, c) ELSE PutScalar(g, c) END END
+END PutWords;
+
+PROCEDURE Encoded(s: STRING): BYTES;
+VAR g: Gather;
+BEGIN PutWords(g, s)
+RETURN Gathered(g)
+END Encoded;
+
+PROCEDURE DecodedPart(data: BYTES; start, count: INTEGER; VAR block: ARRAY OF BYTE): STRING;
+VAR part: Bytes.Range; piece, s: STRING; at, end: INTEGER;
+BEGIN
+  end := start + count;
+  WHILE start < end DO
+    part.start := 0; part.count := end - start;
+    IF part.count > LEN(block) THEN
+      part.count := LEN(block);
+      WHILE data[start + part.count] DIV 64 = 2 DO DEC(part.count) END   (* not inside a character *)
+    END;
+    Fill(data, start, part.count, block, 0); ASSERT(Strings.DecodeField(block, part, piece, at) = UTF8.Ok);
+    IF LEN(s) = 0 THEN s := piece ELSE s := s + piece END; INC(start, part.count)
+  END
+RETURN s
+END DecodedPart;
+
+PROCEDURE DecodedLong(data: BYTES; start, count: INTEGER): STRING;
+VAR block: ARRAY 4096 OF BYTE;   (* LIMITS.md#blocks-for-copying *)
+RETURN DecodedPart(data, start, count, block)
+END DecodedLong;
+
+(* The text of valid UTF-8. *)
+PROCEDURE Decoded(data: BYTES; start, count: INTEGER): STRING;
+VAR block: ARRAY 64 OF BYTE; s: STRING;   (* LIMITS.md#blocks-for-copying *)
+BEGIN IF count <= LEN(block) THEN s := DecodedPart(data, start, count, block) ELSE s := DecodedLong(data, start, count) END
+RETURN s
+END Decoded;
+
+(* The first byte that is not UTF-8, or -1. *)
+PROCEDURE BadByte(data: BYTES): INTEGER;
+VAR block: ARRAY 512 OF BYTE; part: Bytes.Range; i, start, at, bad: INTEGER;   (* LIMITS.md#blocks-for-copying *)
+BEGIN
+  start := 0; bad := -1;
+  WHILE (bad < 0) & (start < LEN(data)) DO
+    WHILE (start < LEN(data)) & (data[start] < 128) DO INC(start) END;
+    part.start := 0; part.count := LEN(data) - start;
+    IF part.count > LEN(block) THEN
+      part.count := LEN(block); i := 0;
+      (* LIMITS.md#fixed-by-the-standard *)
+      WHILE (i < 4) & (data[start + part.count] DIV 64 = 2) DO DEC(part.count); INC(i) END
+    END;
+    Fill(data, start, part.count, block, 0);
+    IF UTF8.Validate(block, part, at) # UTF8.Ok THEN bad := start + at END;
+    INC(start, part.count)
+  END
+RETURN bad
+END BadByte;
+
+END TOML.

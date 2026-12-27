@@ -1,0 +1,1216 @@
+MODULE Cases;
+(* 577 documents and what a third reader said about each: tomllib of Python 3.14,
+   which reads TOML 1.0, and whose answers were stored here in 2026. An answer has
+   every key, kind and value in order, or is "refused". A float is shown by its
+   bits. The first 77 were written by hand, the others made from a seed. One more
+   was taken out when the library learned TOML 1.1: a = 07:32, refused in 1.0. *)
+
+TYPE Check* = PROCEDURE (text, want: STRING);
+
+PROCEDURE Cases0(Case: Check);
+BEGIN
+  Case("",
+       "{}");
+  Case("\n",
+       "{}");
+  Case(" # note",
+       "{}");
+  Case("a=1",
+       "{a=1}");
+  Case("\ta = 1\u{d}\n",
+       "{a=1}");
+  Case("a = [inf, +inf, -inf, nan, +nan, -nan, 0.0, -0.0, +0.0, 1e999, -1e999, 1e-999, -1e-999, 5e-324, 2.4703282292062327e-324]",
+       "{a=[f7ff0000000000000,f7ff0000000000000,ffff0000000000000,nan,nan,nan,f0,f8000000000000000,f0,f7ff0000000000000,ffff0000000000000,f0,f8000000000000000,f1,f0]}");
+  Case("a = [1.7976931348623157e308, 1.7976931348623159e308, 9007199254740993.0, 1E+06, 1e06, 1_0.0_1e1_0, 6.626e-34, -3.1415]",
+       "{a=[f7fefffffffffffff,f7ff0000000000000,f4340000000000000,f412e848000000000,f412e848000000000,f42374e6cc9000000,f390b85f8c5445f02,fc00921cac083126f]}");
+  Case("a = [0, +0, -0, 9223372036854775807, -9223372036854775808, 0xDEADBEEF, 0xdead_beef, 0o01234567, 0o755, 0b11010110]",
+       "{a=[0,0,0,9223372036854775807,-9223372036854775808,3735928559,3735928559,342391,493,214]}");
+  Case("a = [0x7fffffffffffffff, 0x0000000000000000000001, 0o777777777777777777777, 1_2_3_4_5]",
+       "{a=[9223372036854775807,1,9223372036854775807,12345]}");
+  Case("a = \"\\b\\t\\n\\f\\r\\\"\\\\\\u00E9\\U0001F41F\"",
+       "{a=s\"\\u0008\\u0009\\u000a\\u000c\\u000d\\\"\\\\\u{e9}\u{1f41f}\"}");
+  Case("a = '\\b\\t\\n'",
+       "{a=s\"\\\\b\\\\t\\\\n\"}");
+  Case("a = \"\"\"\n\none\u{d}\ntwo \\\n\n   \t three\"\"\"",
+       "{a=s\"\\u000aone\\u000atwo three\"}");
+  Case("a = '''\n\n\\one'''",
+       "{a=s\"\\u000a\\\\one\"}");
+  Case("a = \"\"\"\"one\"\"\"\"\"",
+       "{a=s\"\\\"one\\\"\\\"\"}");
+  Case("a = ''''one'''''",
+       "{a=s\"'one''\"}");
+  Case("a = \"\"\"\"\"\"",
+       "{a=s\"\"}");
+  Case("a = ''''''",
+       "{a=s\"\"}");
+  Case("a = \"\"\"a\"\"b\"\"\"",
+       "{a=s\"a\\\"\\\"b\"}");
+  Case("a = \"\"\"\"\"\"\"\"",
+       "{a=s\"\\\"\\\"\"}");
+  Case("a = \"\"\"\"\"\"\"\"a",
+       "refused");
+  Case("a = [1979-05-27T07:32:00Z, 1979-05-27t00:32:00.999999-07:00, 1979-05-27 07:32:00z, 1979-05-27 07:32:00.5, 1979-05-27, 07:32:00, 00:32:00.000001]",
+       "{a=[1979-05-27T07:32:00.000000+0,1979-05-27T00:32:00.999999+-420,1979-05-27T07:32:00.000000+0,1979-05-27T07:32:00.500000,1979-05-27,T07:32:00.000000,T00:32:00.000001]}");
+  Case("[[fruits]]\nname = \"apple\"\n[fruits.physical]\ncolor = \"red\"\n[[fruits.varieties]]\nname = \"red delicious\"\n[[fruits.varieties]]\nname = \"granny smith\"\n[[fruits]]\nname = \"banana\"\n[[fruits.varieties]]\nname = \"plantain\"",
+       "{fruits=[{name=sapple,physical={color=sred},varieties=[{name=s\"red delicious\"},{name=s\"granny smith\"}]},{name=sbanana,varieties=[{name=splantain}]}]}");
+  Case("[[a.b]]\nx = 1\n[a.b.c]\ny = 2\n[[a.b]]\n[a.b.c]\ny = 3\n[a.d]",
+       "{a={b=[{x=1,c={y=2}},{c={y=3}}],d={}}}");
+  Case("[[a]]\n[[a.b]]\n[a.b.c.d]\n[[a]]\n[a.b]",
+       "{a=[{b=[{c={d={}}}]},{b={}}]}");
+  Case("[[a.b]]\n[a]\nb.c = 1",
+       "refused");
+  Case("[a.b.c]\n[a]\nb.d = 2\n[a.b.e]",
+       "{a={b={c={},d=2,e={}}}}");
+  Case("[a.b.c]\n[a]\nb.d = 2\n[a.b]",
+       "refused");
+  Case("[a.b.c.d]\n[a]\nb.c.d.k = 1",
+       "refused");
+  Case("a.b = 1\n[a]",
+       "refused");
+  Case("a.b = 1\n[a.c]",
+       "{a={b=1,c={}}}");
+  Case("a.b = 1\n[[a]]",
+       "refused");
+  Case("a.b = 1\n[[a.c]]",
+       "{a={b=1,c=[{}]}}");
+  Case("a = {}\na.b = 1",
+       "refused");
+  Case("a = [{}]\n[a.b]",
+       "refused");
+  Case("a = {b.c = 1, b.d = 2}",
+       "{a={b={c=1,d=2}}}");
+  Case("a = {b = {}, b.d = 2}",
+       "refused");
+  Case("a = {b.c = 1, b = 2}",
+       "refused");
+  Case("a = {b = [\n1, # one\n]}",
+       "{a={b=[1]}}");
+  Case("a = [ # one\n]",
+       "{a=[]}");
+  Case("a = {} {}",
+       "refused");
+  Case("[]",
+       "refused");
+  Case("[a.]",
+       "refused");
+  Case("[.a]",
+       "refused");
+  Case("[[a]",
+       "refused");
+  Case("[ a . \"b\" ]",
+       "{a={b={}}}");
+  Case("a = _1",
+       "refused");
+  Case("a = 1_",
+       "refused");
+  Case("a = 1._0",
+       "refused");
+  Case("a = 1e_1",
+       "refused");
+  Case("a = 1_e1",
+       "refused")
+END Cases0;
+
+PROCEDURE Cases1(Case: Check);
+BEGIN
+  Case("a = .5",
+       "refused");
+  Case("a = 1.e1",
+       "refused");
+  Case("a = 0X1",
+       "refused");
+  Case("a = 0x",
+       "refused");
+  Case("a = 0b2",
+       "refused");
+  Case("a = 0o8",
+       "refused");
+  Case("a = 0_0",
+       "refused");
+  Case("a = 00",
+       "refused");
+  Case("a = 03.1",
+       "refused");
+  Case("a = +true",
+       "refused");
+  Case("a = True",
+       "refused");
+  Case("a = Inf",
+       "refused");
+  Case("a = 1979-05-27T",
+       "refused");
+  Case("a = 1979-05-27 07",
+       "refused");
+  Case("a = 1979-5-27",
+       "refused");
+  Case("a = 07:32:00Z",
+       "refused");
+  Case("a = 07:32:00.",
+       "refused");
+  Case("a = 1979-05-27Z",
+       "refused");
+  Case("a = 1979-05-27T07:32:00+0700",
+       "refused");
+  Case("a = 1979-05-27  07:32:00",
+       "refused");
+  Case("a\n= 1",
+       "refused");
+  Case("a = \n1",
+       "refused");
+  Case("1.2 = 3",
+       "{1={2=3}}");
+  Case("- = 1",
+       "{-=1}");
+  Case("= = 1",
+       "refused");
+  Case("\"\" = 1",
+       "{\"\"=1}");
+  Case("true = 1\ninf = 2",
+       "{true=1,inf=2}");
+  Case("'c d' . a = true\nb.\t\"k\u{e9}\u{1f41f}\".\ta\t=  { a.c={}} \n[[c.c.c]]\t#\u{e9}\nc.\t12.\tc={ a=[ 4\u{d}\n\t,0e99999999999999999999\n\n] } # note\n[ c]\nb.\tc = []",
+       "{\"c d\"={a=true},b={\"k\u{e9}\u{1f41f}\"={a={a={c={}}}}},c={c={c=[{c={12={c={a=[4,f0]}}}}]},b={c=[]}}}");
+  Case("b . c . c\t=  +1.6\n[ c.b.a-b_C ] # note\n[ \"a\".b]\t#\u{e9}\n c\t=  \"\" \n \"\\u0061\"\t=  9.4339475_79\n[[\"\"]] # note\n'bw.a.a\t=  2023-11-24t19:32:49.14753+23:59\t#\u{e9}\n['c d']\u{d}\na=false\n",
+       "refused");
+  Case("c\t=  +7\u{d}\n/c d'=-1\na=2023-01-30 08:42:36.9767560+05:30\t#\u{e9}\n",
+       "refused");
+  Case("b=\"'\\f\\u00e9\u{1f41f}\\t\" # note\n a.\tb = \"\\u007f\\\"\\u00e9\\uD7FF\"\n [a . c . \"a.b\"] \u{d}\nb . a = {b\t=  2024-12-30 }\u{d}\nb.\tc.\tb={ \"\\u0061\".\tb\t=  0xDDC6Ef08, a.c\t=  2046398224629221, c.b.a = \"\\n\\U0001F41f\" } \n",
+       "{b=s\"'\\u000c\u{e9}\u{1f41f}\\u0009\",a={b=s\"\\u007f\\\"\u{e9}\u{d7ff}\",c={\"a.b\"={b={a={b=2024-12-30},c={b={a={b=3720802056,c=2046398224629221},c={b={a=s\"\\u000a\u{1f41f}\"}}}}}}}}}");
+  Case("[[\"\" . c . a]]\n[ a . 12 ]\n['b'.\tc] \nb . 'b' . a = '''\u{6f22}#\nb c'a\u{2028}\\\"\u{d}\n\u{6f22}'''\n [[c.'a.b']] \u{d}\n[a ]\n[b . 12] # note\n c\t=  {  }\u{d}\nb = \"\"\"\\b\u{85}\\f\\uD7FF\"\"\"\u{d}\n[[b.c.c]] \n",
+       "{\"\"={c={a=[{}]}},a={12={}},b={c={b={b={a=s\"\u{6f22}#\\u000ab c'a\\u2028\\\\\\\"\\u000a\u{6f22}\"}},c=[{}]},12={c={},b=s\"\\u0008\\u0085\\u000c\u{d7ff}\"}},c={\"a.b\"=[{}]}}");
+  Case("[\"\\u0061\" . c]\t#\u{e9}\u{d}\n[\"a\" ]\n a = false\u{d}\n ''=+28242017713 \u{d}\n[[b]]\n 'c d'.\"a\"\t=  -8\u{d}\nc=\"\"\"\\uDFF\t\u{1f41f}\"\"\" # note\n",
+       "refused");
+  Case("[b . c . b]",
+       "{b={c={b={}}}}");
+  Case("a.c = 1900-04-30 03:16:28.2790-00:00\na=[ ]",
+       "refused");
+  Case(" b.b=2.4703282292062328e-324\n['a.b'] # note\n[ \"a.b\".a ]\nb\t=  {a = +0.744254203086015020E08 }\n[a.\"a.b\".c ] \u{d}\na.c.b\t=  4 # note\n[ b.c ] \nc='a' \u{d}\na.a = 17291927407994\n \"\\\"\\n\" = ']\\' \n",
+       "{b={b=f1,c={c=sa,a={a=17291927407994},\"\\\"\\u000a\"=s\"]\\\\\"}},\"a.b\"={a={b={a=f4191be91313c0208}}},a={\"a.b\"={c={a={c={b=4}}}}}}");
+  Case("b = \"\"\u{d}\n [a ]\u{d}\nc.c=8\u{d}\nc.b.c = e note\u{d}\n[ a.b] \n",
+       "refused");
+  Case(" [[c]] [",
+       "refused");
+  Case("[[\"a\"]]\t#\u{e9}\u{d}\na = \"'\\f\u{2028}\\f\\U0001F41f'\\\"\" # note\n",
+       "{a=[{a=s\"'\\u000c\\u2028\\u000c\u{1f41f}'\\\"\"}]}");
+  Case(" [[a]]\nb=\"\\b=\u{6f22}=]\\uD7FF\\t\\uE000\"\n",
+       "{a=[{b=s\"\\u0008=\u{6f22}=]\u{d7ff}\\u0009\u{e000}\"}]}");
+  Case("\"a.b\" = 4.882992545\u{d}\n [a]\u{d}\n 'c d'.a.\"\\\"\\n\"='\u{85}=#b cb c\u{2028}\\[' # note\n",
+       "{\"a.b\"=f4013882f329d8c17,a={\"c d\"={a={\"\\\"\\u000a\"=s\"\\u0085=#b cb c\\u2028\\\\[\"}}}}");
+  Case(" c.\tb\t=  { }\u{d}\na.\t\"k\u{e9}\u{1f41f}\" = +6\nc.c.c\t=  [{} , ] \n [[b]]\u{d}\nc=2.4703282292062328e-324 # note\u{d}\n \"\\\"\\n\".a.c = 12:59:29\t#\u{e9}#\u{e9}\n",
+       "{c={b={},c={c=[{}]}},a={\"k\u{e9}\u{1f41f}\"=6},b=[{c=f1,\"\\\"\\u000a\"={a={c=T12:59:29.000000}}}]}");
+  Case("a = 9999-11-29\t#\u{e9}\n[c.b ] # note\u{d}\nc = false\u{d}\nb='''\t\"''' # note\n[[\"k\u{e9}\u{1f41f}\".b]] \n b=\"\"\"\\uD7FF\u{e9}'\\r\u{e9}\u{6f22}\"a\"\"\"\t#\u{e9}\u{d}\n[[b]]\n[[b]] \na.a=[\u{d}\n\t'[[a#a[='\u{d}\n\t # c ]\n] # note\n",
+       "{a=9999-11-29,c={b={c=false,b=s\"\\u0009\\\"\"}},\"k\u{e9}\u{1f41f}\"={b=[{b=s\"\u{d7ff}\u{e9}'\\u000d\u{e9}\u{6f22}\\\"a\"}]},b=[{},{a={a=[s\"[[a#a[=\"]}}]}");
+  Case("\"\\\"\\n\".\tb = { a.\"\\u0061\".1\".a\t=  477.1736997737377958 }\t#\u{e9}\u{d}\n a.\tb.\t\"\" = false\t#\u{e9}\n a.c.c=[ 'b c'\u{d}\n\t,\nnan # c ]\n] # note\n [a.a.c] # note\u{d}\n c''\u{e9}\n[]['''\t#\u{e9}\n[ b . b]\n [ c ]\t#\u{e9}\n",
+       "refused");
+  Case("[[a.a]]\n[ a-b_C . a ]",
+       "{a={a=[{}]},a-b_C={a={}}}");
+  Case(" c\t=  +=  +2\n\n[['c d']]\n[[\"\\\"\\n\".\tb.\tc]] \u{d}\n",
+       "refused");
+  Case(" a={ c\t=  \"\"\"\\u0000\u{d}\n\\u00e9]\u{1f41f}\u{2028}\"\"\", a=0x702A1A3f08cCCc, b=-503170792.5798691e+305 }\n [\"a.b\".b.c]\n[ b ]\t#\u{e9}\u{d}\na = '''a\u{d}\n\u{85}'\"''' # note\n [[b . b . c]]\t#\u{e9}\na = [+3,false ,\n\"\"\"\\U0001F41f\u{d}\n\u{e9}\u{d}\n\"\"\",\n{ b . c = -7 } ,\u{d}\n\t]\n",
+       "{a={c=s\"\\u0000\\u000a\u{e9}]\u{1f41f}\\u2028\",a=31571489606651084,b=ffff0000000000000},\"a.b\"={b={c={}}},b={a=s\"a\\u000a\\u0085'\\\"\",b={c=[{a=[3,false,s\"\u{1f41f}\\u000a\u{e9}\\u000a\",{b={c=-7}}]}]}}}");
+  Case("[ a-b_C.\t'a.b' ]\u{d}\n",
+       "{a-b_C={\"a.b\"={}}}");
+  Case("[c]\n [[b.b]]\u{d}\nc\t=  '\t\"=\u{85}\u{85}'\u{d}\na . b\t=  6618655_6153434\n[[a.c]] # note\u{d}\nb\t=  1900-09-17t23:42:53\t#\u{e9}\u{d}\n",
+       "{c={},b={b=[{c=s\"\\u0009\\\"=\\u0085\\u0085\",a={b=66186556153434}}]},a={c=[{b=1900-09-17T23:42:53.000000}]}}")
+END Cases1;
+
+PROCEDURE Cases2(Case: Check);
+BEGIN
+  Case("b\t=  3594799329755 \na.\tc=true\t#\u{e9}\n[[12 . c]]",
+       "{b=3594799329755,a={c=true},12={c=[{}]}}");
+  Case("\"k\u{e9}\u{1f41f}\"\t=  0b1001011000001110000010011111001011111010011001001101010001010 # note\nb . c . a=-0.530287947_234332372E+8\n[[b.'a.b'.b]] \n[b]\na = [ [\u{d}\n\t'''\t\u{6f22}]\\\n''\u{2028}\u{6f22}''',[ ]\n]\n]",
+       "refused");
+  Case("\n[a ] # note\u{d}\na = 2000-11-29T20:35:28.48350 # note\n[ 'a.b' . c] # note\nc . a . c\t=  [ # c ]\n{ a\t=  { }}\n,0o4774312715522675105\u{d}\n\t,\n[ # c ]\nfalse ],\u{d}\n\t2000-07-29t23:27:05 # c ]\n ]\nb\t=  '''''\"\\a[\u{2028}=''' \u{d}\n [ c.\ta] # note\nb.c = false \u{d}\nb.\t\"a\" = 483424\t#\u{e9}\n",
+       "{a={a=2000-11-29T20:35:28.483500},\"a.b\"={c={c={a={c=[{a={}},89945198356560453,[false],2000-07-29T23:27:05.000000]}},b=s\"''\\\"\\\\a[\\u2028=\"}},c={a={b={c=false,a=483424}}}}");
+  Case("[\"a\".\t\"\"]\t#\u{e9}\n [b.a ]\t#\u{e9}\u{d}\n[[c . c . c]] \u{d}\n b.c.c=[[ # c ]\n8450\u{d}\n\t,\n0xeee01Dc1291DE7, # c ]\n\"\\u00e9\\U0001F41f\\f\\b\\f\\b\"\n, # c ]\n] ,\u{d}\n\t+3 ,-908_478 # c ]\n,\n] \na.\tb.\tc = \"\"\"\\\\\u{d}\n\"\"\" # note\n",
+       "{a={\"\"={}},b={a={}},c={c={c=[{b={c={c=[[8450,67237462856506855,s\"\u{e9}\u{1f41f}\\u000c\\u0008\\u000c\\u0008\"],3,-908478]}},a={b={c=s\"\\\\\\u000a\"}}}]}}}");
+  Case("[ 'c d' . a]\u{d}\n''.b.c=false\n",
+       "{\"c d\"={a={\"\"={b={c=false}}}}}");
+  Case("[\"\\\"\\n\" ]\na .  c . b = '''\u{e9}\u{e9}\u{2028}\n\n\"]\u{d}\n\u{d}\n'''\u{d}\n [b.\t\"\" ]\t#\u{e9}\u{d}\n'c d'\t=  [\n'''\t##''' # c ]\n\n]\t#\u{e9}\n",
+       "{\"\\\"\\u000a\"={a={c={b=s\"\u{e9}\u{e9}\\u2028\\u000a\\u000a\\\"]\\u000a\\u000a\"}}},b={\"\"={\"c d\"=[s\"\\u0009##\"]}}}");
+  Case("[ a . b]\n [[b]]\t#\u{e9}\u{d}\n[[c]] \u{d}\n[b.\tb]\nb\t=  {a.''.c\t=  {}, 12.c = \"'\\u0000\\r\u{1f41f}\", a.\ta=0o4 }\t#\u{e9}\u{d}\n c.c = -0.296129476926757e9\n",
+       "{a={b={}},b=[{b={b={a={\"\"={c={}},a=4},12={c=s\"'\\u0000\\u000d\u{1f41f}\"}},c={c=fc1b1a693c4ed3ff2}}}],c=[{}]}");
+  Case("[[c]]\na\t=  82844540\n['c d' ]",
+       "{c=[{a=82844540}],\"c d\"={}}");
+  Case("a.\"\\u0061\"=1.7976931348623157e308\n[[c]] # note\nc=0o777777777777777777777 \n[c ] # note\n[a-b_C . c]\t#\u{e9}\n''=true\t#\u{e9}",
+       "refused");
+  Case("[a ] # note\n [ 'b'.a.\"a\" ] \u{d}\nc.b.\"a\" = { }\u{d}\n12=1e400000 # note\n  [ a . c]\n a\t=  [ # c ]\n]\n[[c]]\t#\u{e9}\n",
+       "{a={c={a=[]}},b={a={a={c={b={a={}}},12=f7ff0000000000000}}},c=[{}]}");
+  Case("]]\n[[a-b_C]]\n",
+       "refused");
+  Case("b=[\"\"\"\t\\\n\\t\\t\\n\\t\\ \t\u{d}\n  \n \"\"\"\u{d}\n\t, \"b c]a\u{85}\\r\\u00e9\u{6f22}\\n\"\u{d}\n\t]\u{d}\n a.\tc = +-1 # note\n c={ } \n[a . a ]\t#\u{e9}\n  \n",
+       "refused");
+  Case("[a . b ]\n [b ]\t#\u{e9}\n [\"k\u{e9}\u{1f41f}\" ]\n \"k\u{e9}\u{1f41f}\"\t=  \"\"\"]\\t\\u0000\\b\\u00e9\\f\\r\\ \t\u{d}\n  \n \\r\\U0001F41f\"\"\"\n [b.\t'c d'] # note\n b\t=  0\u{d}\nc . c = '\u{1f41f}=' # note\u{d}\n''.b.a = 3\t#\u{e9}\n",
+       "{a={b={}},b={\"c d\"={b=0,c={c=s\"\u{1f41f}=\"},\"\"={b={a=3}}}},\"k\u{e9}\u{1f41f}\"={\"k\u{e9}\u{1f41f}\"=s\"]\\u0009\\u0000\\u0008\u{e9}\\u000c\\u000d\\u000d\u{1f41f}\"}}");
+  Case("[ c ]\t#\u{e9}\u{d}\n[b.\"a.b\" ] \n",
+       "{c={},b={\"a.b\"={}}}");
+  Case("b.a.'b'\t=  [\"\"\"\\u00e9\\U0010FFFF\t\\uE000\"a\\\n\\uD7FF#\n\"\"\",\"b c\\r'\" # c ]\n, false\n,false, # c ]\n] \n [[b.\t\"a\".\ta]]\t#\u{e9}\n[c.\tb ]\u{d}\n b . a . c={ c.a\t=  [ { \"k\u{e9}\u{1f41f}\" . a . c = true, \"a\".a.c\t=  0x66D91CBce4D73cA, b.\"\\u0061\"='''\u{6f22}#\t\u{6f22}='a[\t''' } ,\u{d}\n\t20:50:51.0980 ]}\nc = \"\"\"\\b\u{2028}\\n\\u0000\\U0010FFFF\\U0001F41f]\"\"\"\u{d}\n[['b'.\"\\\"\\n\"]]'\t#\u{e9}\n\nc.\ta-b_C={ }\t#\u{e9}\n",
+       "refused");
+  Case(" c.a\t=  [ # c ]\n\"\"\"\"\"\",1.7976931348623157e308, # c ]\n-5\u{d}\n\t # c ]\n] \u{d}\n [[b]]\u{d}\n\"a\" = {'' = \"\" } \n b = '\"' # note\n[ a . b ]\t#\u{e9}\u{d}\n \"\\u0061\" = 0e99999999999999999999\u{d}\n[a . 'c d'] \n",
+       "{c={a=[s\"\",f7fefffffffffffff,-5]},b=[{a={\"\"=s\"\"},b=s\"\\\"\"}],a={b={a=f0},\"c d\"={}}}");
+  Case(" [[c]] \u{d}\na.a\t=  -8761514579_64792.986805890516059084e-039\t#\u{e9}\n",
+       "{c=[{a={a=fbaf0f27debeca92e}}]}");
+  Case("[a ] \nb . b\t=  {a-b_C=23:38:04.373081135941, a\t=  +8, b\t=  [\n+7,\ntrue,\u{d}\n\t0b011011 # c ]\n\n] }\na = +84\n''=00:05:12.82951161925\nb.b = { }",
+       "refused");
+  Case(" [ b]\u{d}\n c\t=  5\u{d}\n\u{d}\n [ a.a ] # note\u{d}\nb=2023-03-11T23:57:17.96375409-259\t#\u{e9}\n[[c.\ta.\tc]]\t#\u{e9}\n [c]\u{d}\n \"k\u{e9}\u{1f41f}\"=-24306464\nc\t=  t%e\n[\"k\u{e9}\u{1f41f}\".a ]\t#\u{e9}\n",
+       "refused");
+  Case(" c . \"a.b\"=-9 # note\u{d}\n 12\t=  true # note\n[ 'a.b' ] \nb = [ # c ]\n]\u{d}\n[[a.c.c]] \u{d}\n[['b' . b]]\t#\u{e9}\n[\"\\u0061\" ] \n b.\tb.\tc\t=  {\u{0}b=\"\"\"\u{1f41f}\\U0010FFFF\\uD7FF\"a\"a\"\"\" }\na.\tc\t=  9708786969133.418\n",
+       "refused");
+  Case(" \"\\\"\\n\"=\"[\\u0000\u{6f22}\u{6f22}\"\n \"a.b\" = [\u{d}\n\t] # note\n[ a] \n # note\n [b.\tb]\na\t=  true\u{0}\nb=0x916d2B\n",
+       "refused");
+  Case("b = 663793850464502\n12\t=  9.777536498\t#\u{e9}\n [ a]\u{d}\n\n[[a.c]]\t#\u{d}\n",
+       "{b=663793850464502,12=f40238e19438cb676,a={c=[{}]}}");
+  Case("b = '\t]' # note\n[a.\ta ] \n[ b . b . ''] ",
+       "refused");
+  Case("b = { }\n[\"\" ]\n b.\ta = 0 \n[a.c]\t#\u{e9}\n [[a.\"\\\"\\n\"]]\n[c ]\u{d}\n b . b=\"#\"\n a.c=3 \u{d}\n",
+       "{b={},\"\"={b={a=0}},a={c={},\"\\\"\\u000a\"=[{}]},c={b={b=s\"#\"},a={c=3}}}");
+  Case("[a . \"a\"] \n [a-b_C.\t12.\tb ] \u{d}\n [\"a.b\"]\na\t=  \"\"\"\\b\\n\"\"\"\u{d}\n",
+       "{a={a={}},a-b_C={12={b={}}},\"a.b\"={a=s\"\\u0008\\u000a\"}}");
+  Case("[a.b ] # note\na.b = '\u{6f22}\\=[aa=\"' ",
+       "{a={b={a={b=s\"\u{6f22}\\\\=[aa=\\\"\"}}}}");
+  Case("[[b.b.a]] \nc = 62351834155132 \na = +27856485 \nb=']\u{e9}\u{e9}=#\u{e9}[\"'\u{d}\n",
+       "{b={b={a=[{c=62351834155132,a=27856485,b=s\"]\u{e9}\u{e9}=#\u{e9}[\\\"\"}]}}}");
+  Case("a.a.b = '''a''''\u{d}\n [ c.b ]\n a.b.b\t=  2024-04-28t23:53:41.14z \na.\t'a.b'.\t'a.b' = -732235831050\n",
+       "{a={a={b=s\"a'\"}},c={b={a={b={b=2024-04-28T23:53:41.140000+0},\"a.b\"={\"a.b\"=-732235831050}}}}}");
+  Case("\n[a . b ]\n[[b.\tb]]",
+       "{a={b={}},b={b=[{}]}}");
+  Case("[a]\t#\u{e9}",
+       "{a={}}");
+  Case("c.a.c={}\nb.a=\"\"\n['' ]\t#\u{e9}\nc.\tb\t=  '''#\\\\'\"'a\u{6f22}\t''''\t#\u{e9}\nb\t=  [\n82_5, # c ]\n+7,0o1270027753732776227\n, # c ]\n]\nc\t=  9999-04-29T18:55:13 # note",
+       "refused");
+  Case("[ b.a]\u{d}\na = [\u{d}\n\t] # no\"\"\"te\n12.\ta = +9E-40\n",
+       "{b={a={a=[],12={a=f37d399aaec664290}}}}");
+  Case("b-'a\u{1f41f}\t\u{6f22}\u{6f22}a'\u{d}\n\n # note\u{d}\n",
+       "refused");
+  Case("'' = '''\t=a''' # note\n[b . b]\n[[a . b . a]]\n[\"\\u0061\".b.a ]\t#\u{e9}\na = 6828-02-08T23:12:35z\n[[\"k\u{e9}\u{1f41f}\".b.'a.b']]\t#\u{e9}",
+       "refused");
+  Case(" a.b=\"\u{85}\u{6f22}'\\u0000\\07f#b c\"\n\n[[b.c]] \n\nb.\t\"\\0061\"\t=  [ ]\n",
+       "refused");
+  Case("b.b=2.372400310E+9\na\t=  23:06:21\u{d}\n",
+       "{b={b=f41e1acfe96c00000},a=T23:06:21.000000}");
+  Case("\"a\".b\t=  9999-03-28 22:52:10.0961225505-23:59\n12.b.\"k\u{e9}\u{1f41f}\"=-9223372036854775808\t#\u{e9}\n\"k\u{e9}\u{1f41f}\".b\t=  {  } # note\u{d}\n[[a.\ta.\ta]] \nb.\"k\u{e9}\u{1f41f}\" = \"\"\"\\uE000]\\uE000a\u{e9}\\b=\\b\"\"\" \u{d}\n[[c.a]]\na=0.741066928574312\u{d}\n b.c='\u{85}\\a' # note\n",
+       "{a={b=9999-03-28T22:52:10.096122+-1439,a={a=[{b={\"k\u{e9}\u{1f41f}\"=s\"\u{e000}]\u{e000}a\u{e9}\\u0008=\\u0008\"}}]}},12={b={\"k\u{e9}\u{1f41f}\"=-9223372036854775808}},\"k\u{e9}\u{1f41f}\"={b={}},c={a=[{a=f3fe7b6d1fdcbf67b,b={c=s\"\\u0085\\\\a\"}}]}}");
+  Case("[ b.\tb]\u{d}\n [a.\tc ]\u{d}\nc.b.\"\"\t=  true\u{d}\na\t=  [\n2024-11-30T01:55:47.39\n] \nc.a = 0xA\u{d}\n",
+       "{b={b={}},a={c={c={b={\"\"=true},a=10},a=[2024-11-30T01:55:47.390000]}}}");
+  Case("[ c.c] # note\n['c d' ]\n[a . a ]\t#\u{e9}\nc . a\t=  9\n[c.a-b_C ]",
+       "{c={c={},a-b_C={}},\"c d\"={},a={a={c={a=9}}}}");
+  Case("c . a . a-b_C\t=  'b c\u{1f41f}=#\t\\a' \n [a-b_\"\"\"C.\ta]\t#\u{e9}\n\t#\u{e9}\u{d}\nc = true\n",
+       "refused");
+  Case(" [ \"a\"] \u{d}\nc.a\t=  0x6\u{d}\n c . b . 'c d'=4=446_43\n [b ]\t#\u{e9}\nc . c\t=  [ # c ]\n+0.80738599189E+306 # c ]\n,\n[{\"a\".c.b=+64737586 } # c ]\n,\u{d}\n\t{ }\u{d}\n\t ],] \n",
+       "refused");
+  Case("c.\tb = '''\u{1f41f}b c\u{1f41f}'a''' \n [['a.b'.a]] # note\nb\t=  0o060\t#\u{e9}\n \t#\u{e9}\na=+3 # note\u{d}\n[[b]]\n[ b.b]\u{d}\n[[b.\t12]]\t#\u{e9}\nc . b = +0.86975584121944225e+04\n\t#\u{e9}\n",
+       "{c={b=s\"\u{1f41f}b c\u{1f41f}'a\"},\"a.b\"={a=[{b=48,a=3}]},b=[{b={},12=[{c={b=f40c0fcc77a0d005e}}]}]}");
+  Case(" [ b.\ta ]\u{d}\n\"a.b\".\ta\t=  -5\na.a\t=  0o146 # note\n[[c]]\t#\u{e9}\u{d}\n [ \"\\u0061\"]\t#\u{e9}\u{d}\nb=\"\"\"\u{2028}\\ \t\u{d}\n  \n \\U0001F41f\\U0010FFFF\\t\\\"\"\"\" \u{d}\na . c . a = true \n",
+       "{b={a={\"a.b\"={a=-5},a={a=102}}},c=[{}],a={b=s\"\\u2028\u{1f41f}\u{10ffff}\\u0009\\\"\",a={c={a=true}}}}");
+  Case("[ b]\nb\t=  2\t#\u{e9}\n",
+       "{b={b=2}}");
+  Case(" [[b]]\n#",
+       "{b=[{}]}");
+  Case("[[\"\" . a . c]] \n[[\"a.b\"]]\t#\u{e9}",
+       "{\"\"={a={c=[{}]}},\"a.b\"=[{}]}");
+  Case("a . c . c\t=  0o30403136320277210\n[c.\tb.\tc]\n[[b]]",
+       "{a={c={c=862235945696904}},c={b={c={}}},b=[{}]}");
+  Case("'c d'=\"\"\"\\\"'\\u00e9\u{e9}\\uD7FF\u{2028}\u{85}\"\"\"\t#\u{e9}\n c=[\u{d}\n\t[ # c ]\n2025-03 # c ]\n, # c ]\n[]\u{d}\n\t,\u{d}\n\t+0.55 # c ]\n # c ]\n], # c ]\n\"\\u00e9\u{2028}\u{85}\\\"\t\\U0010FFFF\\b\"\u{d}\n\t,],] \na\t=  -563477807883692402618.618654476957530689\t#\u{e9}\n \"\".\tc.\tb\t=  \"=\\u00e9\\\\\\U0010FFFF=\u{6f22}\u{6f22}\\u007f\"\t#\u{e9}\n b . \"\\u0061\" . a\t=  \"\\U0010FFFFb c\\uE000\\u007f\\r\"\u{d}\n[\"k\u{e9}\u{1f41f}\" . a ]\u{d}\n",
+       "refused");
+  Case(" b.b={  \"\"\"}\n[[b.\tc]] #9e\n[[''.\ta]] \n",
+       "refused");
+  Case("[[\"k\u{e9}\u{1f41f}\".a]]\n ''.\t\"a.b\"6.02_2e2_3\t#\u{e9}\n\u{d}\n\na=0.399548332962834 # note\n[ a . a ]\u{d}\n c\t=  ['''[=\\'''\u{d}\n\t,-0.0681808845\n\tfalse\u{d}\n\t]\n[\"\\u0061\" ]\n[[a.\ta.\t\"a.b\"]]\u{d}\n",
+       "refused")
+END Cases2;
+
+PROCEDURE Cases3(Case: Check);
+BEGIN
+  Case("[ c ]\na\t=  ''''\u{2028}\u{e9}\u{85}'''\n[[b . a]] # note",
+       "{c={a=s\"'\\u2028\u{e9}\\u0085\"},b={a=[{}]}}");
+  Case(" b\t=  \"\"\"\\r\"\"\" # note\n [[c]]\u{d}\n",
+       "{b=s\"\\u000d\",c=[{}]}");
+  Case(" a.\tc\t=  -87572 \n [ c . b]\u{d}\nc.c = false\na\t=  [23:18:14.3598661373 # c ]\n, ]\u{d}\nb.\ta.\tc=2024-03-31t11:53:23n195\u{d}\n",
+       "refused");
+  Case(" # note\n\"\\u0061\"=00:41:42.806824819\na.c=\"\\\"\u{1f41f}\\f\u{6f22}\\u007f#=\" # note",
+       "refused");
+  Case(" a.c = 9007199254740993.0\u{d}\n[['c d']]\n \"a.b\".\ta=6167 \n[[\"\"]]\t#\u{e9}\na\t=  false\n c.\t'' = false\nb.c\t=  [ true\n, # c ]\n{ 12.\tc\t=  82396_534542879099, b.a-b_C=[ # c ]\n-0 # c ]\n,\n+5,\u{d}\n\t\"a\\u007f\u{e9}\\U0001F41fa#\"\u{d}\n\t, # c ]\n+1\n], c.a = +7},\n-420469671[3433.1\n,[]\u{d}\n\t] # note\n",
+       "refused");
+  Case("\"\\\"\\n\"\t=  '''\u{1f41f}['a\n'a''' \n ",
+       "{\"\\\"\\u000a\"=s\"\u{1f41f}['a\\u000a'a\"}");
+  Case("c\t=  +96295062\n[[b]] \na\t=  {c.\"\"\t=  true, c.\tb.\tc\t=  +nan }\t#\u{e9}\n[ \"a\".\tc ]",
+       "{c=96295062,b=[{a={c={\"\"=true,b={c=nan}}}}],a={c={}}}");
+  Case("a,.\ta\t=  \"\"\"]\u{1f41f}\t\"\"\\u007f\\n\\u0000\"a\\u00e9\"\"\"\t#\u{e9}\u{d}\n",
+       "refused");
+  Case("a . 12\t=  268878068038\t#\u{e9}\n # note",
+       "{a={12=268878068038}}");
+  Case("a-b_C = \"\"\t#\u{e9}\n[b.\ta ]\na.c.c=\"\t\\f\t\\U0001F41f\"",
+       "{a-b_C=s\"\",b={a={a={c={c=s\"\\u0009\\u000c\\u0009\u{1f41f}\"}}}}}");
+  Case(" [ b.\tb] \nc\t=  [ # c ]\n'=\u{1f41f}',\"\"\"\u{d}\n\"\"\" # c ]\n,\"\\u00e9\u{1f41f}b c\u{e9}\t]\"\u{d}\n\t]\n",
+       "{b={b={c=[s\"=\u{1f41f}\",s\"\",s\"\u{e9}\u{1f41f}b c\u{e9}\\u0009]\"]}}}");
+  Case(" [c.b.b ] # note\u{d}\na\t=  { }\u{d}\n [ a]\na.b=0o130454501075\u{d}\n",
+       "{c={b={b={a={}}}},a={a={b=11889967677}}}");
+  Case("[[b]]\u{d}\n[[a . \"a.b\"]]\t#\u{e9}\n [ '' ]\t#\u{e9}\n",
+       "{b=[{}],a={\"a.b\"=[{}]},\"\"={}}");
+  Case("c.\tb\t=  [\u{d}\n\t\"#\\b\\U0010FFFF\\uD7FF\t\u{6f22}\\uD7FF\"\n, [\n9999-10-30 # c ]\n] # c ]\n,00:08:36.610204293\u{d}\n\t\n] # note\n[[b]]\u{d}\n a.c=1900-09-29T04:53:12.54943\u{d}\n c\t=  2023-04-28\n12.c=[ ]\t#\u{e9}\n\"a.b\"\"=8.0617049508986E090\n [[061\"]] # note\n\"\" . a\t=  \"\"\"\\r\\U0001F41f\"\"\"\n\nb\t=  \"a\u{6f22}\\u007f\u{2028}]\"\n",
+       "refused");
+  Case("\"a\" = [ [\n2024-12-29 05:21:16.96830604\u{d}\n\t,+8\u{d}\n\t]\u{d}\n\t]\nb\t=  true\t#\u{e9}\na=88851066933967 # note\nc.b={a = [ \"\"\"\\\\\"\"\\\"\\ \t\u{d}\n  \n \\b\"\"\", ], b.\ta.\ta=+0E-039, 12 = {b\t=  '\u{6f22}b c[b c\u{1f41f}', 'a.b' . a . b = 0001-10-29 }} \n[[a.\tb.\tc]]\t#\u{e9}\n'c d' = true",
+       "refused");
+  Case(" c = 9999-01-19 07:53:06 # note\u{d}\n[[b.a]]\t#\u{e9}\n[['']] \u{d}\n[[\"\\u0061\"]]\u{d}\nc='aa\u{6f22}''a''' # note\u{d}\n a=['''''',\u{d}\n\t] \u{d}\n[ \"\\u0061\" . \"a.b\"] \nb\t=  [ # k]\n]\u{d}\n",
+       "refused");
+  Case("[b . a ]\na . a={b.'c d'\t=  3.81577274212046156083, \"k\u{e9}\u{1f41f}\".\tb = 6845-08-06t00:02:06+05:30, b.b.a=false } \n # note",
+       "{b={a={a={a={b={\"c d\"=f400e86b3dc030147,b={a=false}},\"k\u{e9}\u{1f41f}\"={b=6845-08-06T00:02:06.000000+330}}}}}}");
+  Case("a\t=  ''\u{d}\na-b_C=0\u{d}\n[12]\n`\t=  \"\\t\\U0001F41f\\n'\"\t#\u{e9}\n[[12.\"k\u{e9}\u{1f41f}\"]]\t#\u{e9}\u{d}\n",
+       "refused");
+  Case("[[''.c.a]] # note\n[ \"\" ] # note\nc\t=  [ # c ]\n3\n, nan\u{d}\n\t,\u{d}\n\t-891 , {a\t=  +0.0203384239608750, \"a\" . b . 'c d'\t=  false, '' = -0.051E+300}\u{d}\n\t\n]",
+       "refused");
+  Case("b.a=\"\"\"'\"\"\"\n\n",
+       "{b={a=s\"'\"}}");
+  Case("'c d'.b=9.793E-14\t#\u{e9}\u{d}\na\t=  +0.107881422 # note\u{d}\n'c d' . a . c\t}  ']]\t\t'\t#\u{e9}\u{1d}",
+       "refused");
+  Case("a . a=-9\nb\t=  -163541289583 \n",
+       "{a={a=-9},b=-163541289583}");
+  Case("c=true \n b=9#\u{e9}\n[ a ]\u{d}\na = false\u{d}\na-b_C.a.a-b_C = \"=\\U0001F41f\\uE000\" # note\u{d}\n b='b='\"\u{2028}\\[\\'\nc\t=  0001-11-29 11:54:09.420809\n[\"\\\"\\n\"]\u{d}\n",
+       "refused");
+  Case("\u{d}\n[c]\nb.\tb = 620909.3383E37\u{d}\n",
+       "{c={b={b=f48d1d1b8abd86cb3}}}");
+  Case(" [ [ b[]\u{d}\n",
+       "refused");
+  Case("[ c ]\t#\u{e9}",
+       "{c={}}");
+  Case("[[b]]\nb . a . b = 0x6dCB184C # note",
+       "{b=[{b={a={b=1842026572}}}]}");
+  Case("\t#\u{e9}\nb\t=  { }\nc\t=  false\t#\u{e9}\u{d}\n",
+       "{b={},c=false}");
+  Case(" a.b\t=  9 # note\n[ c.\"a\"]\t#\u{e9}\n['' . a] # note\u{d}\nb = 0b01111101_0\u{d}\n [[a.a]]\u{d}\n[ b.a ]\u{d}\n b = {}\t#\u{e9}\n\"k\u{e9}\u{1f41f}\".b=[ 0b01001101111011000110001101111100001110111111110_0110100010000111,\u{d}024-05-29t23:45:46-23:59 # c ]\n, # c ]\n]\n",
+       "refused");
+  Case("b.b.12\t=  \"\"\"\\U0010FFFF\\U0010FFFF\\u007f\\t\"\"\"\t#\u{e9}\n'' = 146240 # note\"\"\"\na . c = [ [ 1\n,23:05:01\u{d}\n\t, # c ]\nfalse\n, ] ]\u{d}\n[ c ] # note\n [ b.a ]] \n''.\t''\t=  \"\"\"#\"\"\"\t#\u{e9}\na = 5e-324\u{d}\n c.c = 0x1112F0B\n",
+       "refused");
+  Case("\"\" = 0b0000000000010001010001 # note\na.\"\\u0061\"={ c = +0.58188737293} \n\na\t=  '\u{2028}[\u{6f22}a][' \nb.\t'b'.\ta = { b.\ta\t=  323327050105 }\na = { a . c='''\n''', b\t=  3753115057}",
+       "refused");
+  Case("\"\" = 726243809656\n[[c.\t''.\tc]]\nb={  }",
+       "{\"\"=726243809656,c={\"\"={c=[{b={}}]}}}");
+  Case(" [c.\ta] # note\u{d}\n[ b.a ] \u{d}\na.\t'c d' = 9999-07-29\ta-b_C=9999-05-11\na.\ta.\t\"k\u{e9}\u{1f41f}\"\t=  [ ]\t#\u{e9}\n",
+       "refused");
+  Case("'' . \"\" . c = {b.a = { a = '[\u{2028}', \"\" = 39_148994578}, c.c.12\t=  false, c\t=  \"\" }\n[['']] ",
+       "refused");
+  Case(" a.a = true # note\u{d}\n [a.\t\"\" ]\n b\t=  [true # c ]\n,\u{d}\n\t80305452_80.5149616289e-300,false\u{d}\n\t ] # note\u{d}\n [c.c ]\n [ c . a . a] \u{d}\nc\t=  \"\\U0001F41f\\r\u{6f22}[\\\\'=b c\"\n[ b.\t\"\\u0061\" ]\n[ a.12.'a.b']\nb.b.c\t=  2023-02-01t23:18:44.304732+00:00\n ['c d']\u{d}\na . b = 2000-12-28T00:32:13.666743088+05:30\n",
+       "{a={a=true,\"\"={b=[true,f3b408dc090cb559,false]},12={\"a.b\"={b={b={c=2023-02-01T23:18:44.304732+0}}}}},c={c={},a={a={c=s\"\u{1f41f}\\u000d\u{6f22}[\\\\'=b c\"}}},b={a={}},\"c d\"={a={b=2000-12-28T00:32:13.666743+330}}}");
+  Case("[[a]]\u{d}\n a.\"k\u{e9}\u{1f41f}\" = [0.26\n,+8.4_638hc ]\n]\t#\u{e9}\n",
+       "refused");
+  Case(" b\t=  [ # c ]\ntrue,false\u{d}\n\t,\u{d}\n\t\"\"\"\t=\"\"\" # c ]\n,\u{d}\n\n,\u{d}\n\t4  ] \u{d}\n[a ] # note\n a.\t\"\".\tb\t=  '''\"=\u{d}\n\u{e9}'''\t#\u{e9}\n[['a.b' . a]]\t#\u{e9}\u{d}\n\t#\u{e9}\nb\t=  2024-02-29T06:18:34 # note\u{d}\n\"\\u0061\".a.a = -2.265_04 \n[[c'c]]\n",
+       "refused");
+  Case(" \"a\"\t=  -2\n[[\"a.b\".\tb]]\u{d}\n \"a\"='''\t\n\u{2028}#'''\n[ b]\n",
+       "{a=-2,\"a.b\"={b=[{a=s\"\\u0009\\u000a\\u2028#\"}]},b={}}");
+  Case("\"k\u{e9}\u{1f41f}\"=\"\u{1f41f}\\\"a\u{85}'\\f\u{1f41f}\\uD7FF\" \u{d}\n b = 0o05677414363134351771\n a.\"\"\t=  true\n [[c]]\t#\u{e9}\u{d}\nb\t=  true # note\n c . a . b=[ -435674.944817E095 # c ]\n,\n[\n\"\"\"\\u0000\"=\\uD7FF\\\n\n\u{6f22}a\\r=\"\"\", # c ]\n'\u{6f22}\t\u{e9}\u{2028}#\u{e9}\\' \u{d}\n\t]\u{d}\n\t ] \u{d}\n",
+       "{\"k\u{e9}\u{1f41f}\"=s\"\u{1f41f}\\\"a\\u0085'\\u000c\u{1f41f}\u{d7ff}\",b=105817856330028025,a={\"\"=true},c=[{b=true,c={a={b=[fd4d3eb390417cda5,[s\"\\u0000\\\"=\u{d7ff}\u{6f22}a\\u000d=\",s\"\u{6f22}\\u0009\u{e9}\\u2028#\u{e9}\\\\\"]]}}}]}");
+  Case(" [[c . b]] \u{d}\nc = +827043 # note\n a.\tc = '''\"='a'''\n'c d'.b = { a = [ # c ]\n-0E05, # c ]\n0.1038670021107178e307 # c ]\n,\n0.8753050137690937E-63\u{d}\n\t # c ]\n], 'c d' . b='''\t\u{1f41f}\u{6f22}'a\"''' }\t#\u{e9}\u{d}\n[ b.\ta]\n [[12.b]]\n",
+       "{c={b=[{c=827043,a={c=s\"\\\"='a\"},\"c d\"={b={a=[f8000000000000000,f7f77aa74b52d96ba,f32d70b8b4b97474b],\"c d\"={b=s\"\\u0009\u{1f41f}\u{6f22}'a\\\"\"}}}}]},b={a={}},12={b=[{}]}}");
+  Case("[a.c]\nc.a = -6",
+       "{a={c={c={a=-6}}}}");
+  Case("[[\"a\"]]\u{d}\nc=true\t#\u{e9}\na\t=  {'' = false }\n",
+       "{a=[{c=true,a={\"\"=false}}]}");
+  Case("\"a\"=5.1529661204",
+       "{a=f40149ca326920e56}");
+  Case(" [[b]] # note\u{d}\n \"\" . a\t=  +688 \nb = 710408358652830 \u{d}\n",
+       "{b=[{\"\"={a=688},b=710408358652830}]}");
+  Case("c\t=  [\u{d}\n\t[ '''\u{d}\n\u{85}''b c\u{d}\n=\u{85}\u{e9}b c=''' # c ]\n,\u{d}\n\t'''\u{e9}\u{e9}[''''' # c ]\n]\u{d}\n\t,\u{d}\n\t\"\\n\u{85}\"  ]\u{d}\na\t=  +693304745680049471647e+300\n[ 12]\u{d}\nb = 21200903_0\n 'c d' . c . a=+0.63640680508e-9\n[\"k\u{e9}\u{1f41f}\" . 'b' . \"\" ]\t#\u{e9}\nc = \"\u{1f41f}#\\t\u{2028}]\\b\\\"=\"\n",
+       "{c=[[s\"\\u0085''b c\\u000a=\\u0085\u{e9}b c=\",s\"\u{e9}\u{e9}[''\"],s\"\\u000a\\u0085\"],a=f7ff0000000000000,12={b=212009030,\"c d\"={c={a=f3e05dde4b9a09f94}}},\"k\u{e9}\u{1f41f}\"={b={\"\"={c=s\"\u{1f41f}#\\u0009\\u2028]\\u0008\\\"=\"}}}}");
+  Case("b . c = 23:51:55.95\nc = 25148509538863262\nb.\ta.\tc = 6.02_2e2_3",
+       "{b={c=T23:51:55.950000,a={c=f44dfe154f457ea13}},c=25148509538863262}");
+  Case("b.\tb.\tb=0b010100100011110100100100100101001101111011000\na . c=[+0.19E304,+0E+066 ] \nb.a\t=  '#]\"=\u{1f41f}\u{2028}a' \na=+781222914299.801530154491558",
+       "refused");
+  Case("[c.\tb]\n c.a.c\t=  [0o144425414a\t,true e# c ]\n,\u{d}\n\t]\t#\u{e9}\n12 = 2000-12-31 23:57:31.88635\n",
+       "refused");
+  Case("b.''.c\t=  -0.46009155105E031 \n a\t=  {\"a.b\"=[ # c ]\n\"\"\"\"\"\"\u{d}\n\t, # c ]\n\"\t\u{6f22}\\f\\u007f'\",0o645032350 ]} # note\nb.\tc.\tc\t=  \"\"\"b c=]\t\"a\\\\\\\"\\t[\"\"\" \u{d}\n \"\" = \"\u{1f41f}b c\u{1f41f}\u{6f22}'\\U0001F41f\"\n[ c . a ] # note\u{d}\na=1_000\t#\u{e9}\nc = true\n 'c d' = false # note\n \n",
+       "{b={\"\"={c=fc64d092e0e1da8aa},c={c=s\"b c=]\\u0009\\\"a\\\\\\\"\\u0009[\"}},a={\"a.b\"=[s\"\",s\"\\u0009\u{6f22}\\u000c\\u007f'\",110376168]},\"\"=s\"\u{1f41f}b c\u{1f41f}\u{6f22}'\u{1f41f}\",c={a={a=1000,c=true,\"c d\"=false}}}");
+  Case(" a.c = -0.2197031807224706706608E+305\t#\u{e9}\n \"a.b\" = 0xEe02fc\n",
+       "{a={c=fff2004d1d86ed45c},\"a.b\"=15598332}")
+END Cases3;
+
+PROCEDURE Cases4(Case: Check);
+BEGIN
+  Case("[[12.\t'b']]\n[ a ] # note\u{d}\n ''.\ta = ttrud\u{d}\n[ b]\n b=-30997277244008522\t#\u{e9}\n [[c.a]]\na = \"\"\"\u{e9}]\\u00e9\\\n\\U0001F41f]\"\"\"\nc = false\t#\u{e9}\n[ c ]\t#\u{e9}\n",
+       "refused");
+  Case("[[a]]\nb.b=true\t#\u{e9}\n[[b.12]]\n [[c]]\u{d}\nc\t=  ['''\n\u{e9}]\u{6f22}'''\u{d}\n\t, 'b c',[ 0.0\n]\u{d}\n\t, # c ]\n[ # c ]\n-0.6E-8]]\u{d}\n",
+       "{a=[{b={b=true}}],b={12=[{}]},c=[{c=[s\"\u{e9}]\u{6f22}\",s\"b c\",[f0],[fbe39c511dc3a41df]]}]}");
+  Case("b.a=true \na . b = +633742224668170854896E03\u{d}\nc=0b0101010000001000\u{d}\n[ \"k\u{e9}\u{1f41f}\".c.a ] # note\nb.\t'c d'\t=  { b\t=  false}\nb.\t\"k\u{e9}\u{1f41f}\".\ta=[4504807] \u{d}\n c . c . b\t=  +4\n c.\t'b'=[ # c ]\n]\n",
+       "{b={a=true},a={b=f44e0c66783cd2faf},c=21512,\"k\u{e9}\u{1f41f}\"={c={a={b={\"c d\"={b=false},\"k\u{e9}\u{1f41f}\"={a=[4504807]}},c={c={b=4},b=[]}}}}}");
+  Case("[c.\tb ]\nc  91014853\t#\u{e9}\n",
+       "refused");
+  Case("\n'a.b'.a\t=  259702847\na = true\nb.c = -0.0\na.c=0x089BC8AeeA_ca",
+       "refused");
+  Case("b.a.'c d'\t=  +9.1375494009789991668e071\t#\u{e9}\n[[c.'a.b']]\n[ c] # note\nb={b.)c.\ta\t=  9999-12-29T00:17:19, a.\"a\".b = 23:01:53 }\n",
+       "refused");
+  Case("a.\tc = \"\"\"\u{6f22}]\\r\\U0010FFFF\\r\u{85}\\n\"\"\"\na.c = 2023-12-18T23:25:40Z\t#\u{e9}\n\na=\"\"\"\\b\"]\"\\n\u{2028}\\u007f\\n\\ \t\u{d}\n  \n \\\n\"\"\"\t#\u{e9}",
+       "refused");
+  Case("a.'a.b'\t=  [{a.\"k\u{e9}\u{1f41f}\".'a.b'=+7, a = 0xb8ae2fE_a, b = true} # c ]\n, true # c ]\n, 10:37:36,2]\n\"\\\"\\n\"=-inf\n'c d'.12 = 0.9347710165e-048 \n\"\\u0061\" = 23:01:57.6382581515\n[[a.b.a]] # note\nb . a . b=65080",
+       "refused");
+  Case("\nc\t=  \"\"\n a = true\t#\u{e9}\u{d}\n b = 2\n'",
+       "refused");
+  Case("\nb=6117544026\n\"\\\"\\n\"\t=  {a.\tb = 4, c\t=  true}\na=true\na.\tb={ c = 0x7fffffffffffffff, b.\tb.\tc\t=  {\"k\u{e9}\u{1f41f}\".b\t=  9999-04-30T00:45:21.2407269, c = \"\"\"\"a\\uE000\"\"\", c.b=-8.77002589806508658955e-302} } \nc = [ 2024-10-30t18:40:28-07:00\n ] # note",
+       "refused");
+  Case("[ b . c . a] \nb.\"a\"\t=  '\\\\' \n[[a.c]]\t#\u{e9}",
+       "{b={c={a={b={a=s\"\\\\\\\\\"}}}},a={c=[{}]}}");
+  Case("c.b\t=  true\t#\u{e9}\n[[a]]\u{d}\n",
+       "{c={b=true},a=[{}]}");
+  Case(" c = false \u{d}\nb=2023-06{-29t14:12:10.39322943-23:59 \u{d}\n",
+       "refused");
+  Case("[[b.\ta.\tc]]\u{8}c = { c.\tc = 4, a = 1900-06-29T09T08:56:38 } # note\n\u{d}\na=''\n [c.\tc ]\u{d}\n c.\tc\t=  {} \u{d}\na={ 'a.b'={ }, c = 2.4703282292062327e-324}\n",
+       "refused");
+  Case("[c.a.c]\u{d}\nc\t=  2000-05-18t00:44:23.444840+05:30 # note\u{d}\n[[a.a]] \na.c = {''=2024-07-12T00:58:27, a={ a=[\u{d}\n\tfalse # c ]\n,\u{d}\n\t\"\"\"\\u007f\"\"\" , # c ]\n\"\"\"\"a\\U0010FFFF#\\U0001F41f\\r\\uE000\u{e9}\\ \t\u{d}\n  \n \"a\"\"\" ,+3.4_0231 \n], b.=  0001-01-29T00:05:54.362465325+00:00}, c\t=  -827573.5 }\n",
+       "refused");
+  Case("[c.c.a ]\t#\u{e9}\u{d}\nb = 60751658_8.5190723114572\n [ c.b.a]\nb\t=  \"\\u00e9\u{1f41f}\t\t'=\u{1f41f}\" \u{d}\n [\"\\u0061\".c]\n b.c.'c d'={b.b = 23:39:44.18534300, b.a=[ # c ]\n79 , # c ]\n7 # c ]\n,\u{d}\n\tfalse,5303E44,\n], a.'a.b'.c = { a . b=true, \"a.b\"={a='\"\u{1f41f}=\u{2028}', c = -1}, \"k\u{e9}\u{1f41f}\".\tb = +7861} } \n[ a . b ]\t#\u{e9}\u{d}\n[c] # note\n",
+       "{c={c={a={b=f41c21afbd64270f6}},b={a={b=s\"\u{e9}\u{1f41f}\\u0009\\u0009'=\u{1f41f}\"}}},a={c={b={c={\"c d\"={b={b=T23:39:44.185343,a=[79,7,false,f49d738de5ce691c8]},a={\"a.b\"={c={a={b=true},\"a.b\"={a=s\"\\\"\u{1f41f}=\\u2028\",c=-1},\"k\u{e9}\u{1f41f}\"={b=7861}}}}}}}},b={}}}");
+  Case("[[c.b]]\n b.a.b = { } \n[[b .  . b . a]] \n[[a]]\n",
+       "refused");
+  Case("[a ]\n b.b\t=  5401832\t#\u{e9}\na = 00:16:48.3498038535\n['' . c . a ]\n [[c]]\nb.b=\"\"\"\\f\\\"\\u007f\\r[\u{e9}\\u00e9\"\"\" \n[b.a-b_C ]\t#\u{e9}\n[[c]]\n b=9187438\t#\u{e9}\n",
+       "{a={b={b=5401832},a=T00:16:48.349803},\"\"={c={a={}}},c=[{b={b=s\"\\u000c\\\"\\u007f\\u000d[\u{e9}\u{e9}\"}},{b=9187438}],b={a-b_C={}}}");
+  Case("c . b\t=  -1190693214 \n[[a]]\t#\u{e9}\na.\ta=98480875735420916.53953380970050684 \n[ b ]\t#\u{e9}\nb . \"\" . c = '#'\nb=true # note",
+       "refused");
+  Case("\"a\" = [\u{d}\n\t'[\u{6f22}\u{6f22}\u{85}#\"\\\u{85}', '\u{1f41f}\u{1f41f}a', # c ]\n] \n[ \"\\u0061\".\"a\" ]\n[[''.b]] \n[b.a.c]\nb . c=\"\"\"\\u007f\u{d}\n\u{d}\n\"\"\"\n[[b]] # note",
+       "refused");
+  Case("\"\\\"\\n\".\t\"k\u{e9}\u{1f41f}\" = 23:53:32 # note\nc.\tb = \"\"\"\u{85}[b c\\u007fa\"\"\"\n[[b]]\t#\u{e9}",
+       "{\"\\\"\\u000a\"={\"k\u{e9}\u{1f41f}\"=T23:53:32.000000},c={b=s\"\\u0085[b c\\u007fa\"},b=[{}]}");
+  Case("a . a . b = 00:27:35.646050656223 # note\u{d}\nc = true\na.c.c=[]\n",
+       "{a={a={b=T00:27:35.646050},c={c=[]}},c=true}");
+  Case("[[b]]\n[c]\n\"a.b\".c = 2887248677943599662e+04\nb.\ta\t=  false \na-b_C\t=  {c\t=  [\n], a . c . a = 2023-07-29t23:05:16, c.\tc=true } # note\na.\tc.\t\"\\u0061\" = 'a\u{e9}' # note",
+       "refused");
+  Case("[[c]] # note\n b = \"[\\r\\U0010FFFF'\" # \u{d}\na.a..a = 1900-01-30\n",
+       "refused");
+  Case("[ a . a]\u{d}\n [ a . b . a]\u{d}\n c\t=  { b.\ta\t=  05:49:55 } # note\n [ c.\t\"k\u{e9}\u{1f41f}\".\t'']\n[[a-b_C]]\u{d}\n b\t=  00:41:22\n[ ''] \n a\t=  { a=9159150006, b.b\t=  [{ }\u{d}\n\t] }\n[ a.c.a] \u{d}\n [[a-b_C]]\t#\u{e9}\n a . a\t=  [ ]\u{d}\n",
+       "{a={a={},b={a={c={b={a=T05:49:55.000000}}}},c={a={}}},c={\"k\u{e9}\u{1f41f}\"={\"\"={}}},a-b_C=[{b=T00:41:22.000000},{a={a=[]}}],\"\"={a={a=9159150006,b={b=[{}]}}}}");
+  Case(" a\t=  [ ]\t#\u{e9}\u{d}\nb='''[\u{d}\n\"''' # note\n['' . b] \n\"k\u{e9}\u{1f41f}\".c\t=  78540\u{d}\na . b = 00:04:06\na.c.c\t=  \"\"\n",
+       "{a=[],b=s\"[\\u000a\\\"\",\"\"={b={\"k\u{e9}\u{1f41f}\"={c=78540},a={b=T00:04:06.000000,c={c=s\"\"}}}}}");
+  Case("a . b = 0o54053455500666 \n [[b . c]]\n[[c]] \n [[c.a.'b']]\u{d}\n[ b]\t#\u{e9}\n",
+       "{a={b=3029507408310},b={c=[{}]},c=[{a={b=[{}]}}]}");
+  Case("[ b ]\u{d}\n[ a] \n",
+       "{b={},a={}}");
+  Case("b.'c d'.c = -7\t#\u{e9}\n c\t=  0b001011010101010001000110000101000010111001111000010\na\t=  \"\"\"\"a\\\"\"\"\"\n",
+       "{b={\"c d\"={c=-7}},c=398719809844162,a=s\"\\\"a\\\"\"}");
+  Case("c = '''\u{2028}''\u{85}b c#''' # note\na.\tc.\tb\t=  3 \n[[a-b_C.b]]\na = +8\t#\u{e9}\n\"\"\t=  2000-07-29 23:07:25.39700\t#\u{e9}\n[c ]\t#\u{e9}",
+       "refused");
+  Case("'b' = +64565827102\t#\u{e9}\nb = \"\"\"\\n\\uD7FF\\t\\t\u{d}\n\\uD7FF\\t\\U0010FFFF\"\"\"\nc . b . b={ 'a.b'\t=  2000-07-29t16:07:54.7358525676, b=''}\n[[a]] \na.a = 3",
+       "refused");
+  Case(" \"k\u{e9}\u{1f41f}\".a=+91_137152.628980626_675E-096 \n[['b']]\u{d}\nc.b.a 0= \"\\u0000\"\u{d}\na . c = [-229601902674010725 # c ]\n # c ]\n]\n\n[[a]] \u{d}\n a-b_C\t=  489011249\nb.b\t=  [\u{d}\n\t\"\"\"'\\u00e9\"a]\"\"\"\u{d}\n\t,\u{d}\n\t{ },\u{d}\n\t{ },[ \"\"\"\"\"\" # c ]\n,\n+7.99385414336316514E+051 ,\n1096.3904784589016E+06 ,\u{d}\n\t['''\t\u{1f41f}''\u{e9}''' # c ]\n,\n2023-03-27 23:00:08-23:59\n,\n0e99999999999999999999 , # c ]\n] \u{d}\n\t]\n\n]\u{d}\n[['a.b']]\u{d}\n",
+       "refused");
+  Case(" [[a.\tb]]\u{d}\n a\t=  0xC # note\n",
+       "{a={b=[{a=12}]}}");
+  Case(" c.\tc='\u{1f41f}\t\"\u{6f22}b c\\\"'\n\t#\u{e9}\u{d}\na.a.a\t=  99977584350414\t#\u{e9}\u{d}\n",
+       "{c={c=s\"\u{1f41f}\\u0009\\\"\u{6f22}b c\\\\\\\"\"},a={a={a=99977584350414}}}");
+  Case(" [[1:.\tc]] ote\u{d}\n",
+       "refused");
+  Case("vno",
+       "refused");
+  Case("*]\n",
+       "refused");
+  Case("[ c.a-b_C] \u{d}\n\"a.b\"\t=  '''=[a\u{1f41f}\u{6f22}\u{85}\u{6f22}\tb c\\'''\u{d}\nb\t=  -62604347_8700674.24423177309409803E+300 \n ''.c=['''\\\\'\u{2028}\"#'''] \n # note\n \n a={c=1900-03-30}\n[a.a ] # note\u{d}\n[[b.c.a]]\nc.a = 0o34071474357420446742 # note\n [b.b.b ]\n[[c.a.b]]\n",
+       "{c={a-b_C={\"a.b\"=s\"=[a\u{1f41f}\u{6f22}\\u0085\u{6f22}\\u0009b c\\\\\",b=ffff0000000000000,\"\"={c=[s\"\\\\\\\\'\\u2028\\\"#\"]},a={c=1900-03-30}},a={b=[{}]}},a={a={}},b={c={a=[{c={a=506430414978698722}}]},b={b={}}}}");
+  Case("b\t=  06:43:10.47562899679\n[ b.c.'c d']\na={b = inf}",
+       "refused");
+  Case("b.c\t=  \"\"\"\"\"[\\uD7FF\u{85}\u{1f41f}\"\"\" \n[ c.\tb ] \u{d}\n [ a ]\t#\u{e9}\nb . c . b=5e-324\n\"\\\"\\n\".\"a.b\".a\t=  {}\n c\t=  ''''''\u{d}\n[c.\tc ]c . a] \u{d}\n",
+       "refused");
+  Case("[ c ]\n'b'\t=  \"\u{85}\\uD7FF\u{e9}a\u{2028}\\n\\t\"\u{d}\n[['b']]\n",
+       "{c={b=s\"\\u0085\u{d7ff}\u{e9}a\\u2028\\u000a\\u0009\"},b=[{}]}");
+  Case("b.\ta\t=  [ +75824299293518,0x9 # c ]\n, # c ]\n{a=false, 12.b.12\t=  '''=\u{6f22}'a\u{1f41f}'''} # c ]\n,\n+0.235819\u{d}\n\t, ]\nb\t=  0o203203300713372011532 # note\na-b_C\t=  \"\u{85}\u{85}#\\uE000\u{e9}\\n\"\nc\t=  \"\\n\u{6f22}\\\\\\uD7FF\u{1f41f}\"\n\t#\u{e9}\n[['a.b'.c]] # note",
+       "refused");
+  Case(" \nb.a={ }\n",
+       "{b={a={}}}");
+  Case(" c.\"\".b\t=  [\"\"\"\"\"\"\u{d}\n\t # c ]\n]\nb\t=  false\t#\u{e9}\n[ a] # note\u{d}\nb = false\na.\ta.\t\"k\u{e9}\u{1f41f}\"\t=  true\t#\u{e9}\n",
+       "{c={\"\"={b=[s\"\"]}},b=false,a={b=false,a={a={\"k\u{e9}\u{1f41f}\"=true}}}}");
+  Case("\"a\"\t=  'b c\u{2028}' # note\n\"k\u{e9}\u{1f41f}\"=0xe\n[[b . a]] # note\n\t#\u{e9}",
+       "{a=s\"b c\\u2028\",\"k\u{e9}\u{1f41f}\"=14,b={a=[{}]}}");
+  Case("b\t=  3933_69944632792\u{d}\n[ a.b.c ]\n [[a.c]]\t#\u{e9}\nc\t=  0o 0o7045667570456240\n",
+       "refused");
+  Case("[[b.c]] \n[a . \"a\"]\t#\u{e9}\nb.a.c\t=  1775-04-12",
+       "{b={c=[{}]},a={a={b={a={c=1775-04-12}}}}}");
+  Case("b = 0xeD_BFe915b2C\n[a]\t#\u{e9}\u{d}\na=true \nb . 'c d'\t=  +0.487e2\t#\u{e9}\n [[c]]\nc = {  }\u{d}\n # \"\"\"note\n",
+       "{b=16338031565612,a={a=true,b={\"c d\"=f404859999999999a}},c=[{c={}}]}");
+  Case(" b . \"\\\"\\n\" = { c\t=  true }\n[c.b ]\u{d}\n[ a] \u{d}\n[c.b.a ]\t#\u{e9}\n c = [ # c ]\n[ '''\t\u{6f22}'''\u{d}\n\t,[2.4703282292062327e-324,'''a\u{d}\n\u{2028}\u{d}\n\u{2028}'\u{e9}'''\u{d}\n\t\n]\n, # c ]\n{\"a.b\"\t=  2000-08-09 } # c ]\n, 0b0010 # c ]\n\n],\u{d}\n\ttrue # c ]\n, # c ]\n9.12044023201645e+307 # c ]\n, # c ]\n]\u{d}\n",
+       "{b={\"\\\"\\u000a\"={c=true}},c={b={a={c=[[s\"\\u0009\u{6f22}\",[f0,s\"a\\u000a\\u2028\\u000a\\u2028'\u{e9}\"],{\"a.b\"=2000-08-09},2],true,f7fe03c23e1b46bb2]}}},a={}}");
+  Case(" c = [\u{d}\n\t\t2501E080 \n] \n",
+       "{c=[f51407a90e0b8747c]}")
+END Cases4;
+
+PROCEDURE Cases5(Case: Check);
+BEGIN
+  Case(" [b.c.b ]\n",
+       "{b={c={b={}}}}");
+  Case("[\"a.b\" ]\nb.a-b_C.c={c = -0E-091, a=7}\n[[a]]\n\"k\u{e9}\u{1f41f}\".a.c=nan\n",
+       "{\"a.b\"={b={a-b_C={c={c=f8000000000000000,a=7}}}},a=[{\"k\u{e9}\u{1f41f}\"={a={c=nan}}}]}");
+  Case("['a.b'.b.a ] \n'c d'\t=  { a\t=  1e999, c\t=  0.01, a.b\t=  {a-b_C.b = +2636739246108366963.608_7698423e-309 }} # note\n[c.a.a ] ",
+       "refused");
+  Case("[[a.a]]\n[a]\t#\u{e9}\u{d}\nb\t=  true\t#\u{e9}\n\"\"=[-0.352963902304456346E011 # c ]\n,0o777777777777777777777\u{d}\n\t,]\t#\u{e9}\u{d}\n ['a.b'.\ta]\t#\u{e9}\n b\t=  +9\n",
+       "{a={a=[{}],b=true,\"\"=[fc2206fa858ace42a,9223372036854775807]},\"a.b\"={a={b=9}}}");
+  Case("[\"a\" ]\u{d}\n b = \"\"\"\\b\u{e9}b c\"\"\"\"\t#\u{e9}\n c\t=  [\n\"[\\f\" # c ]\n, # c ]\n[\n+0.846_919,[],0b11101110010110101110100001110111011101010110010001111\u{d}\n\t] # c ]\n]\u{d}\n[[b]]\t#\u{e9}= -5E-19\u{d}\n b='\u{6f22}\u{e9}\u{6f22}\u{85}['\n[[\"\".c]] \n",
+       "{a={b=s\"\\u0008\u{e9}b c\\\"\",c=[s\"[\\u000c\",[f3feb19f5dfeb8d82,[],8386374867528847]]},b=[{b=s\"\u{6f22}\u{e9}\u{6f22}\\u0085[\"}],\"\"={c=[{}]}}");
+  Case("['' ] \n[ bY \u{d}\n [[c]]\u{d}\nc = '''#\u{6f22}[\u{d}\n]a'''\t#\u{e9}\u{d}\nb . a = '' \n a = 2.47032+82292062327e-324\n [c.b.b]\u{d}\n[ a . a]\t#\u{e9}\n",
+       "refused");
+  Case("a.a = [ \"'\\u0000\\U0010FFFF\\U0001F41'\\U0010FFFF\"\u{d}\n\t, 'b c\u{e9}\"a\u{85}' # c ]\n, '\\',\n9380-02-02T18:53:58.23876+05:30 # c ]\n,]\n",
+       "refused");
+  Case("[ b . b . b ]\n\na\t=  \"\\\"\"\na = 2024-11-28 # note\nb.a-b_C.a = false\n[ b] ",
+       "refused");
+  Case("[[a.b]]\t#\u{e9}\u{d}\nc=0001-11-09 # note\n\"\"=0b0_1101\n[ b ]\u{d}[c ] # note\u{d}\na=2023-10-01T20:53:59.85\t#\u{e9}\n",
+       "refused");
+  Case("[ \"k\u{e9}\u{1f41f}\".a]\u{d}\n",
+       "{\"k\u{e9}\u{1f41f}\"={a={}}}");
+  Case("c.\tb\t=  true \nb=true # note\na=0xbD3CFfaf7e\nb=[ # c ]\n9999-01-17\u{d}\n\t]\t#\u{e9}\nc.\tc = [ {'b' . \"k\u{e9}\u{1f41f}\" . c\t=  +75480506636656715 } ,\u{d}\n\t\"\\n\\U0001F41f]\u{2028}#\u{85}]\\uE000\",true\u{d}\n\t, # c ]\n'a\u{e9}[\u{85}a\u{85}' ,] # note\nb.b\t=  \"\"\"\\u007f=]\\r\u{e9}\\\"\\u00e9\\U0001F41f\"\"\" # note",
+       "refused");
+  Case(" [a]\na.b='\u{85}\u{6f22}\u{6f22}\u{1f41f}\u{85}\u{85}[]' \n[ b . c . b ]\u{e} a = 3\n [ b.a ]\n",
+       "refused");
+  Case("b.\ta.\tc = [{ } \n]\t#\u{e9}\n[[\"\\u0061\"]]\t#\u{e9}\n['c d' ]\n[[c]]\t#\u{e9}\na.b = false",
+       "{b={a={c=[{}]}},a=[{}],\"c d\"={},c=[{a={b=false}}]}");
+  Case("b.b.b = { c.a=[ # c ]\n] }",
+       "{b={b={b={c={a=[]}}}}}");
+  Case(" c.\tc\t=  9175-06-25t23:18:24+05:30 # note\u{d}\n",
+       "{c={c=9175-06-25T23:18:24.000000+330}}");
+  Case("a-b_C = [2000-08-28t23:25:19-07:00\n,\u{d}\n\t0b10010010_100001000001110101100010101000001100101 # c ]\n,[ ]\n\u{d}\n\t]\u{d}\n [ b.c]\t#\u{e9}\n",
+       "{a-b_C=[2000-08-28T23:25:19.000000+-420,80548063170661,[]],b={c={}}}");
+  Case("c=9999-12-29\n[[b.c.b]]\t#\u{e9}",
+       "{c=9999-12-29,b={c={b=[{}]}}}");
+  Case(" [[a]]\u{d}\n [a.a ]\u{d}\n[[c . a]] \nb = ''\u{d}\n [[a]] \nb.c=\u{7f}6.5627665656e07 \na = [{ \"\".b.b=\"\"\"\\U0001F01F41f\\t\"\\u0000\"#\"\"\", b\t=  0001-08-31 00:14:59, a.\"\\u0061\"='''\"]'''} # c ]\n\u{d}\n\t]\u{d}\n",
+       "refused");
+  Case(" [ b ]\n\u{d}\nc 5 ' ']\u{85}\u{2028}b c\\' # note\n a=false\t#\u{e9}\n [ c]\na\t=  {c=-14_894919311117727, a={ a.\ta = \"\"\"\\f\\u0000\\ba\\n\"\"\", \"a\".b.c\t=  false, b.a=0E304 }, b.a = \"\"\"\"\"\n\\\\\\u007f\u{6f22}b c'\"\"\" }\nb.c = 'b c\u{2028}\u{85}\u{e9}=\u{85}\u{85}]'\n",
+       "refused");
+  Case(" [ c.'a.b' ] \u{d}\nc . b . c = 1900-12-31T23:50:58.916774943z \n\"\\u0061\".a.\"a.b\" = \"\"\"\t\\r\"\"\" \n \n b.\tb=[+416228\n,\n] # note\n",
+       "{c={\"a.b\"={c={b={c=1900-12-31T23:50:58.916774+0}},a={a={\"a.b\"=s\"\\u0009\\u000d\"}},b={b=[416228]}}}}");
+  Case("a = [ # c ]\n'\\#' , # c ]\n{ } # ]\n\u{d}\n\t]\n 'c d'=9999-11-29 23:17:04 \n",
+       "{a=[s\"\\\\#\",{}],\"c d\"=9999-11-29T23:17:04.000000}");
+  Case(" [['b']]\t#\u{e9}\na . c=[ # c ]\n] \n [['a.b'.a]]\nb=''''''\n[[c]] # note\n \u{d}\n c.\t''\t=  0x5\n ''\t=  +158910\n",
+       "{b=[{a={c=[]}}],\"a.b\"={a=[{b=s\"\"}]},c=[{c={\"\"=5},\"\"=158910}]}");
+  Case("[ c . b . b ]\n # note\na.b.b\t=  [ # c ]\n''']\t'\n\u{e9}\u{2028}\t\u{d}\n''',\u{d}\n\t{ },\n1 \u{d}\n\t]\t#\u{e9}\n[ a.a.a ] ",
+       "{c={b={b={a={b={b=[s\"]\\u0009'\\u000a\u{e9}\\u2028\\u0009\\u000a\",{},1]}}}}},a={a={a={}}}}");
+  Case("[[b]]\n [[c.\ta]] \n [[a]]\n \"\\\"\\n\"\\n\" . c\t=  \"\"\"\\uD7FF#\\u007f#\\u00e9\\ \t\u{d}\n  \n \"\"\u{85}\"\"\"\t#\u{e9}\u{d}\nc . a\t=  19:46:40 \u{d}\n[c.\"k\u{e9}\u{1f41f}\" ]\n",
+       "refused");
+  Case("a=-2.572317930890e+52\nb=''\n'b'={ \"a.b\"=00:06:35, b\t=  \"\"\"\u{85}\"\"\", b = false} \na=2023-06-30T23:37:38.4426770 # note\n[ c.\tb.\tb]",
+       "refused");
+  Case("_c.c\t=  false\n b=false\n[\"\"]\nb.\ta='#]=\\]]]['\t#\u{e9}\n[ a ]\u{d}\n \"k\u{e9}\u{1f41f}\"\t\u{1d}  [\ntrue # c ]\n\u{d}\n\t]\t#\u{e9}\u{d}\n",
+       "refused");
+  Case("[ b]\na\t=  [I'' = false, a=+0, b.a-b_C.a=9728-05-28 23:47:00.5075+23:59}\u{d}\n\t]\u{d}\nc = {  } \n[[c[[c]] \u{d}\n",
+       "refused");
+  Case("b.c=94654213606799\t#\u{e9}\u{d}\n\n",
+       "{b={c=94654213606799}}");
+  Case(" \nc\t=  5\n",
+       "{c=5}");
+  Case("b.c.a\t=  0x8_f4FCc6a76f2\nc.'b'\t=  2000-12-28 \n\t#\u{e9}\n[[a.b]]\na.\"a.b\" = \"\"\"a\t\u{2028}\u{2028}\\r=[\\\n\"\"\" # note\u{d}\ne\u{d}\nb = 2024-11-29t00:10::9.6411581 \u{d}\na.\ta-b_C.\ta\t=  true\u{d}\n",
+       "refused");
+  Case("[ \"a\".a.b ]\t#\u{e9}\n[ a.\"\".a] # note\n[12.c.b ] ",
+       "{a={a={b={}},\"\"={a={}}},12={c={b={}}}}");
+  Case("a -0.90797e017 # note\n  \u{d}\n a.b = 0x9246\t#\u{e9}\na . \"\\\"\\n\" . c = \"\"\"\\u0000\\b\\t#\"\"\"\" \u{d}\n[c ]\u{d}\n",
+       "refused");
+  Case("b.\ta\t=  { a.b={b.\t12.\tb=1, b . b . c\t=  -9E+41 }, a=0b10110010001110001011100 } \n[[a . \"a.b\" . b]]\n[[c . c]]",
+       "refused");
+  Case("b = \"\"\"\n\\U0010FFFF\u{e9}\\U0010FFFF\"\"\" # note\n[a . a]\u{d}\n\u{d}\nc.a=[\u{d}\n\t{}\u{d}\n\t,[[false # c ]\n,\nfalse, '=\"\u{2028}\\\u{1f41f}=#\u{85}' # c ]\n,\"\"\"]\\uD7FF\u{1f41f}]\"a=[\u{85}\\b\"\"\",\n]\u{d}\n\t ] ]\u{d}\n[a ]\t#\u{e9}\u{d}\n[['c d']]\n [['a.b']] \n[ c.\"k\u{e9}\u{1f41f}\" ] # note\n",
+       "{b=s\"\u{10ffff}\u{e9}\u{10ffff}\",a={a={c={a=[{},[[false,false,s\"=\\\"\\u2028\\\\\u{1f41f}=#\\u0085\",s\"]\u{d7ff}\u{1f41f}]\\\"a=[\\u0085\\u0008\"]]]}}},\"c d\"=[{}],\"a.b\"=[{}],c={\"k\u{e9}\u{1f41f}\"={}}}");
+  Case(" b = { 'a.b' = '\t\u{2028}\\\u{1f41f}', b='''\u{6f22}\u{1f41f}\"#'''', a = true } \n'c d' = false\n [c . c ]\t#\u{e9}\n",
+       "{b={\"a.b\"=s\"\\u0009\\u2028\\\\\u{1f41f}\",b=s\"\u{6f22}\u{1f41f}\\\"#'\",a=true},\"c d\"=false,c={c={}}}");
+  Case("[c] # note\n a\t=  false \n[ c.'b'] \nb.c = [\n0xF_AF4bbBB\u{d}\n\t,0b00100001111110111000011101, # c ]\n2023-12-31t09:29:52-00:00\u{d}\n\t]\n",
+       "{c={a=false,b={b={c=[4210342843,8908317,2023-12-31T09:29:52.000000+0]}}}}");
+  Case("b = 0001-11-04\n12.b = 2023-02-08T12:31:22.2\n [[c . b]] \n",
+       "{b=0001-11-04,12={b=2023-02-08T12:31:22.200000},c={b=[{}]}}");
+  Case("[b.b.a-b_C ]\u{d}\na\t=  false # note\u{d}\n[ a]\n[a.b ] \u{d}\n a\t=  '\u{e9}[\u{6f22}]\u{e9}\t\u{6f22}'\u{d}\n",
+       "{b={b={a-b_C={a=false}}},a={b={a=s\"\u{e9}[\u{6f22}]\u{e9}\\u0009\u{6f22}\"}}}");
+  Case(" c.\ta.\t\"\\\"\\n\" ] \n",
+       "refused");
+  Case("\nb.b=[43515, -9223372036854775809 # c ]\n,\n]\n[[a.\ta]] \nb = []",
+       "refused");
+  Case("b.b = 0001-03-30T00:05:22.12298 # note\n \n[[a.a]]",
+       "{b={b=0001-03-30T00:05:22.122980},a={a=[{}]}}");
+  Case(" [a ] \n\n",
+       "{a={}}");
+  Case("[b.\tb ]\u{d}\n[[a]]\n [c.c.a]\n c = false\u{d}\n [ \"a.b\" ] \u{d}\n\u{d}\n [a.\tb]\n \nba . a=+22} \u{d}\na.\t'b'.\tb=0.5898600679\t#\u{e9}\n \n[[a]]\n",
+       "refused");
+  Case("b.b\t=  0o004606713 \n c.a = +0.186971e302\t#\u{e9}\u{d}\n",
+       "{b={b=1248715},c={a=f7e7beb3e270c8e59}}");
+  Case("'a.b'=8.33531917146762970 # note\nc.b = 0b0001010010011000010:00000111000\u{d}\n",
+       "refused");
+  Case("c.c\t=  { } \u{d}\n[ 'c d'.\"a.b\" ] \n [[b . c]] # note\na = [ # c ]\n]\u{d}\n[b.\t'c d']\n [[b.'a.b']]\t#\u{e9}\n a.a = '''][\u{e9}\u{6f22}\u{6f22}a#\u{d}\nb c'a'''\u{d}\n[b]\n '' = \"\"\"\"\\r\\n\"a\"\"\" \n",
+       "{c={c={}},\"c d\"={\"a.b\"={}},b={c=[{a=[]}],\"c d\"={},\"a.b\"=[{a={a=s\"][\u{e9}\u{6f22}\u{6f22}a#\\u000ab c'a\"}}],\"\"=s\"\\\"\\u000d\\u000a\\\"a\"}}");
+  Case("'a.b' = '''b c\u{2028}[\u{1f41f}\na'a\u{85}\u{1f41f}\"'''\nb\t=  { b.a = -0.814883261203679134e051, c=9999-12-30t23:06:17+23:59, c.b\t=  0o644411} # note\n[ a ]\n ",
+       "refused");
+  Case("[ aa ]\n",
+       "{aa={}}");
+  Case("[c ]\u{d}\n\"\\u000061\".\"\\u0061\"=false\t#\u{e9}\nc.\tb\t=  '=\t\"\u{6f22}#\"\u{1f41f}'\u{d}\n [ b.\tb]\t#\u{e9}\n",
+       "{c={\"\\u000061\"={a=false},c={b=s\"=\\u0009\\\"\u{6f22}#\\\"\u{1f41f}\"}},b={b={}}}");
+  Case("[ \"k\u{e9}\u{1f41f}\" ] # note",
+       "{\"k\u{e9}\u{1f41f}\"={}}")
+END Cases5;
+
+PROCEDURE Cases6(Case: Check);
+BEGIN
+  Case("a.a=2000-07-30 00:56:03\n[c.\t\"a.b\".\tb] # note\n \t#\u{e9}\n b.\"\\\"\\n\"=+496_9930,998995374\n b.b.a='''\u{85}\\[\\=b c\u{85}\t\n\u{6f22}''' # note\n [[b]]\t#\u{e9}\u{d}\n b = -437\t#\u{e9}\na.\tb=0001-01-29 02:48:02z\u{d}\n",
+       "refused");
+  Case(" b . c . \"\"=''''''''\t#\u{e9}\nc = [[\n{\"k\u{e9}\u{1f41f}\".\tb = '''b c''[''', c.\"\\u0061\"='''['a\u{6f22}\u{d}\n'''' }\u{d}\n\t,\n[\n0b110010110010010100111001100000110, true\u{d}\n\t,\t\n\t9 ,17962824221267988\u{d}\n\t] , # c ]\n0.606 ] , \"\\u00e9\\t\u{6f22}'\u{85}\\uD7FF\\f\" #\u{12} ]\n, 1900-06-28\u{d}\n\t, ]\n[a.a] # note\n[a]\n",
+       "refused");
+  Case("[[\"\".c.c]]\t#\u{e9}\n[ c . a . a ]\t#\u{e9}\u{d}\n a=1900-05-31 00:3&:18\u{d}\n\u{d}\n",
+       "refused");
+  Case("[ a.b.c]\n  \u{d}\n[ b]\n  \u{d}\n c.\t\"\\u0061\"\t=\n  2023-04-24 23:45:35z\t#\u{e9}\n",
+       "refused");
+  Case("[b.\tb] # note\n[[c.\ta]]\na = '''b c''' # note\n [.\tb ]\n",
+       "refused");
+  Case(" \"\\u0061\" . c\t=  \"\\u007f#\\uD7FF\\\"b c\"\t#\u{e9}\u{d}\nb.\tb.\ta = '''''\t\n\u{e9}\u{6f22}]\u{2028}''\\\u{2028}''' # note\n 'c d' . a . \"a\"\t=  false\n",
+       "{a={c=s\"\\u007f#\u{d7ff}\\\"b c\"},b={b={a=s\"''\\u0009\\u000a\u{e9}\u{6f22}]\\u2028''\\\\\\u2028\"}},\"c d\"={a={a=false}}}");
+  Case("c\t=  -8\n ['a.b'.c.a] \nb = {\"k\u{e9}\u{1f41f}\"={ b=[\u{d}\n\t2 \n] }, c . c = '1 }\n",
+       "refused");
+  Case(" b.\ta\t=  \"\u{e9}\\t#\\u00e9'=\" # note\n[[b . 'c d' . c]]\u{d}\nb\t=  {a . \"\\\"\\n\" . c = {  }, b . b\t=  { }}\n [ c]\n[ b.\tb] # note\n",
+       "{b={a=s\"\u{e9}\\u0009#\u{e9}'=\",\"c d\"={c=[{b={a={\"\\\"\\u000a\"={c={}}},b={b={}}}}]},b={}},c={}}");
+  Case("c={ c={a = [00:46:08,false\n, # c ]\n-63941529,\u{d}\n\t\"\t\\t\u{6f22}\\uE000\u{6f22}\" ,\u{d}\n\t], c = 0x7fffffffffffffff}, \"k\u{e9}\u{1f41f}\".\"k\u{e9}\u{1f41f}\"={b.a = +5, a.\ta\t=  \"\\uE000\\uD7FF=\\\\\\U0001F41f\\r\", a=-3246E-72}, a-b_C = { a\t=  07:06:58, a = 0001-03-17 00:11:13.9107750+05:30}} \na.\tc\t=  0o2177\nb = '''\u{2028}#\\]#\u{e9}\u{1f41f}]'''",
+       "refused");
+  Case("[[c]]\nc\t=  7 \nb.\tb={ }\n[ c.c ]",
+       "refused");
+  Case(" [ a ]\t#\u{e9}\n b \u{1d} \"\"\"\\\n\\'uE000\"\"\"\" \na=false \u{d}\n",
+       "refused");
+  Case("[ a-b_C.b ]\t#\u{e9}\u{d}\na=''\u{d}\nb.b=[ \"a\u{e9}\u{1f41f}\",\u{d}\n\t] # note\n \u{d}\n[a.c.b ] # note\n \"k\u{e9}\u{1f41f}\" = 2000-06-28\u{d}\n [ b ] # note\u{d}\n[[b.\ta.\ta]] # note\n [c . a . a ]\t#\u{e9}\n\n",
+       "{a-b_C={b={a=s\"\",b={b=[s\"a\u{e9}\u{1f41f}\"]}}},a={c={b={\"k\u{e9}\u{1f41f}\"=2000-06-28}}},b={a={a=[{}]}},c={a={a={}}}}");
+  Case("\"a\".'b'b'\t=  false \n",
+       "refused");
+  Case("T\n[[c.\t\"\".\tc]] # note\n'b'\t=  [\n']\u{e9}b c#=\u{6f22}',0o646176106 # c ]\n]\n c.\tc.\ta\t=  'b c['\n [ b.c.c ]\t#\u{e9}\u{d}\n",
+       "refused");
+  Case("[[a.c]] # note\n'b'.b = 0b01111011111\t#\u{e9}\n\"\" = \"\"\"\u{6f22}\\u00e9\"\"\"\na\t=  '''\"b c\\\u{d}\n\"]\nb c\t['''\t#\u{e9}",
+       "{a={c=[{b={b=991},\"\"=s\"\u{6f22}\u{e9}\",a=s\"\\\"b c\\\\\\u000a\\\"]\\u000ab c\\u0009[\"}]}}");
+  Case("c=+2\t#\u{e9}\n[a] \n[ \"\\\"\\n\"] # note\na-b_C = true\na\t=  5e-324 # note\n[[b]] # note",
+       "{c=2,a={},\"\\\"\\u000a\"={a-b_C=true,a=f1},b=[{}]}");
+  Case("b\t=  [4\n,\n[\u{d}\n\t8 ,[ ]\u{d}\n\t, 6.02_2e2_3] ,'''\u{2028}\\'''a\\\u{d}\n[\"''''', '''\n\n''a\t\\''\u{85}'''\n ] \nb\t=  [\u{d}\n\ttrue,]\na . c\t=  +2\n # note\n[c] # note",
+       "refused");
+  Case(" [b.c ] \n'a.b'\t=  '''['''\nc.b\t=  +10.59696\u{d}\n\"\\u0061\" = [\n]\t#\u{e9}\n c.c.c=1_000\n[[a.c]]\u{d}\n",
+       "{b={c={\"a.b\"=s\"[\",c={b=f402531a4bdba0a52,c={c=1000}},a=[]}},a={c=[{}]}}");
+  Case("c\t=  [ { \"a\"=+9363652348, c.a = '\u{e9}[\u{e9}\u{e9}]', a.\"\\u0061\"={c = 1e999, c = \"\\u007f]\\f\", '' . b\t=  9999-11-16 12:52:36 } }\u{d}\n\t, # c ]\n-5e+309\n, # c ]\n]\nc.12={  } ",
+       "refused");
+  Case("[[a]]\na = {}\t#\u{e9}\u{d}\n 12 . c . \"a\" = [\"\"\"\u{85}\nb c\"\\\\\"\"\"\n,\n]\u{d}\n[[a]]\u{d}\n [[c]] \n c.\tb\t=  0\n[[\"a\".\"a\".a]]\n \"\\\"\\n\".c\t=  0x{d6Bda3\t#\u{e9}\u{d}\n",
+       "refused");
+  Case(" [['a.b' . c]]\u{d}\n \"\" = { }\t#\u{e9}\n[[\"a\" . 'a.b' . b]]\na = [\u{d}\n\t]\t#\u{e9}\u{d}\nb\t=  [ 0001-11-04T23:12:04.131367,{c\t=  [ 0b000111001011001010000111001001,\n3 ,\u{d}\n\t-5039\n,2519-10-29 # c ]\n,\u{d}\n\t], a.b\t=  true } ,false\u{d}\n\t,\u{d}\n\t[\n\"\"\"\u{2028}\"\"\"\u{d}\n\t\u{d}\n\t]\n]\n[b]\t#\u{e9}\nb=0o7635254166010576754\t#\u{e9}\n",
+       "{\"a.b\"={c=[{\"\"={}}]},a={\"a.b\"={b=[{a=[],b=[0001-11-04T23:12:04.131367,{c=[120365513,3,-5039,2519-10-29],a={b=true}},false,[s\"\\u2028\"]]}]}},b={b=140643770829045228}}");
+  Case("b.c = false \u{d}\n b . a . a = 0b10001000100\t#\u{e9}\nc\t=  \"\"\"'\u{2028}\t\\uE000\\ \t\u{d}\n  \n \\u00e9\\\n\"\"\"\n a#.b = +349\u{d}\n[b.b.\"a\"]\na\t=  9751345573\n",
+       "refused");
+  Case("c . c . a='=]' # note\nb.a\t=  1e400000 \n[b . a ] \n[ \"k\u{e9}\u{1f41f}\" ] # note\n[['a.b']]\t#\u{e9}\na.b.b=9007199254740993.0",
+       "refused");
+  Case("a.\tc=0b0\n[[b . \"\\u0061\" . b]] \n[ '' ]",
+       "{a={c=0},b={a={b=[{}]}},\"\"={}}");
+  Case(" [[a]]\n c.b=[ # c ]\n]\u{d}\n a.\tb = -9.1253e+02\n b . \"a.b\" . ''\t=  \"\u{1f41f}\u{1f41f}\\r\"\t#\u{e9}\nb.\t\"\\\"\\n\" = [ false # c ]\n\n]\u{d}\n b.\t\"k\u{e9}\u{1f41f}\".\tb\t=  ']'\t#\u{e9}\n",
+       "{a=[{c={b=[]},a={b=fc08c843d70a3d70a},b={\"a.b\"={\"\"=s\"\u{1f41f}\u{1f41f}\\u000d\"},\"\\\"\\u000a\"=[false],\"k\u{e9}\u{1f41f}\"={b=s\"]\"}}}]}");
+  Case("a.\"\\\"\\n\"\t=  0xFcD9DFeCCEDa33 \u{d}\na.\tc = '\"\u{85}\\a[\"a]'\u{d}\nb = \"[b c\u{2028}\"\t#\u{e9}\u{d}\n \"k\u{e9}\u{1f41f}\".\ta\t=  false\n[[\"k\u{e9}\u{1f41f}\".c.c]] # note\nb\t=  [ # c ]\n{} # c ]\n,\n1e999, # c ]\n\"\"\"\\U0010FFFF\\ \t\u{d}\n  \n \\U0010FFFF\n\\r\u{85}\\f\"\"\"\u{d}\n\t]\nc={\"k\u{e9}\u{1f41f}\"={c = '\u{e9}\u{6f22}\t#', b\t=  9007199254740993.0 }, a.a = -6e+05}\n",
+       "{a={\"\\\"\\u000a\"=71171249904998963,c=s\"\\\"\\u0085\\\\a[\\\"a]\"},b=s\"[b c\\u2028\",\"k\u{e9}\u{1f41f}\"={a=false,c={c=[{b=[{},f7ff0000000000000,s\"\u{10ffff}\u{10ffff}\\u000a\\u000d\\u0085\\u000c\"],c={\"k\u{e9}\u{1f41f}\"={c=s\"\u{e9}\u{6f22}\\u0009#\",b=f4340000000000000},a={a=fc1224f8000000000}}}]}}}");
+  Case("[b.\t12.\tc] \na\t=  [ ]",
+       "{b={12={c={a=[]}}}}");
+  Case(" b=[\n[]\u{d}\n\t, [{ 'c d'\t=  ']\u{e9}#\u{e9}b c=#', b.c=5} ]\n [[a]] # note\nb = 4080805\t#\u{e9}\u{d}\n \t#\u{e9}\u{d}\nc='''\"\u{e9}\t\"='''\n[c] # note\n 'b' = false\t#\u{e9}\nc.b=2000-04-28T23:04:55\n",
+       "refused");
+  Case("[ b.a.b] # note\nb.c\t=  [\n[ ]\u{d}\n\t]\t#\u{e9}\n[ c.a]\t#\u{e9}",
+       "{b={a={b={b={c=[[]]}}}},c={a={}}}");
+  Case("c=7.7134E303",
+       "{c=f7f067ee891e19523}");
+  Case("a\u{d}=  \"][\\\\\"\\\\\"\nc\t=  {b = true }\u{d}\n",
+       "refused");
+  Case("a.12.c\t=  -0.52_758287054968297",
+       "{a={12={c=fbfe0e1f578de1a22}}}");
+  Case("\"\\u0061\".\".\"a.b\".c=4\n",
+       "refused");
+  Case(" [[c . c . c]] # note\n[c ]\t#\u{e9}\n [[b]] \n\n [[c.\ta.\tb]]\n[a.a ] # note\nb\t=  -0.00153700217571549E306\u{d}\n\n [b.b ]\u{d}\n \n[[c.a.c]] \n",
+       "{c={c={c=[{}]},a={b=[{}],c=[{}]}},b=[{b={}}],a={a={b=ffee1ee2b9765d932}}}");
+  Case(" a.\t\"a.b\"\t=  0001-08-31T12:45:42.0446829-07:00 # note\n [a.a.c]\u{d}\n [c ]\n \u{d}\n'a.b'.\tb.\tc\t=  \"\\n\"\u{d}\n [ a.c ] # note\n [[a.b]]\t#\u{e9}\u{d}\n # note\n a\t=  -0.0\u{d}\n",
+       "{a={\"a.b\"=0001-08-31T12:45:42.044682+-420,a={c={}},c={},b=[{a=f8000000000000000}]},c={\"a.b\"={b={c=s\"\\u000a\"}}}}");
+  Case("a=[ +8.488166 ,\n\"\"\"\"\"\"\n,\n-4]\t#\u{e9}\na = 40688214866 \na.\ta.\tc = 0b1000010110100100100111110110",
+       "refused");
+  Case("b=2159-09-31t23:43:15+05:30\nc . b = [\u{d}\n\t'''''' # c ]\n,]",
+       "refused");
+  Case("[['c d']]\nc.c={ c.\ta.\t'a.b'\t=  ''']\n\u{d}\n''\u{1f41f}\t'\\\\'''', b = false, c.\t\"\\u0061\".\ta\t=  0xED3ee8772dA8F6D }\n \"a\" = [\n\"\\u0000\\t\\U0001F41f\" # c ]\n ] \u{d}\na-b_C.'a.b'=0b111001101110011111 \u{d}\n b . b=+188525645549406434234.58304211880\t#\u{e9}\n",
+       "{\"c d\"=[{c={c={c={a={\"a.b\"=s\"]\\u000a\\u000a''\u{1f41f}\\u0009'\\\\\\\\'\",a=1068459802131861357}},b=false}},a=[s\"\\u0000\\u0009\u{1f41f}\"],a-b_C={\"a.b\"=236447},b={b=f442470a3478d0f25}}]}");
+  Case(" [\"[c.a]] \na=\n",
+       "refused");
+  Case("c='''\u{e9}'''\t#\u{e9}\u{d}\n",
+       "{c=s\"\u{e9}\"}");
+  Case(" a.\tc.\tc=+945588962904\n\"a.b\"\t=  \"\\u007f\\U0010FFFF\\U0010FFFF\\uE000\\\"\t\"\u{d}\n[[b.'b'.\"k\u{e9}\u{1f41f}\"]]\u{d}\n [[\"\\\"\\n\"]] # note\n \n[b ] # note\u{d}\na . b . a=[\n0.8898550,\n-9\u{d}\n\t,1e-999 ]\n",
+       "{a={c={c=945588962904}},\"a.b\"=s\"\\u007f\u{10ffff}\u{10ffff}\u{e000}\\\"\\u0009\",b={b={\"k\u{e9}\u{1f41f}\"=[{}]},a={b={a=[f3fec79b13165d399,-9,f0]}}},\"\\\"\\u000a\"=[{}]}");
+  Case("[b ]\na = -5.66\na.b.c={c\t=  {} }\t#\u{e9}",
+       "refused");
+  Case(" c . c = 1Te999\nb . a=+0.651462428_24089732\n [ a.b] # note\u{d}\n \t#\u{e9}\u{d}\n[[c.a]] # note\u{d}\n",
+       "refused");
+  Case("[[r]]\n \n c\t=\t=  { }\u{d}\n",
+       "refused");
+  Case("b.a=1_000\t#\u{e9}\n\nc.\"\".a = 0001-07-28\t#\u{e9}\na='\u{e9}'\nc=-7206\n[c]\t#\u{e9}",
+       "refused");
+  Case("c . a=\"\\U0010FFFF\" # note\n[ b.\ta ]\nb = ''\n[ b.\t'c d' ]\n\"a\" = false",
+       "{c={a=s\"\u{10ffff}\"},b={a={b=s\"\"},\"c d\"={a=false}}}");
+  Case("[c]\u{d}\nc.c = 0x96\n6\n",
+       "refused");
+  Case("a . 'a.b' . b\t=  -7\nc = \"\"\"#\\U0010FFFF\\ \t\u{d}\n  \n [\u{6f22}\\\"\\ \t\u{d}\n  \n \"\"\"\t#\u{e9}\u{d}\n",
+       "{a={\"a.b\"={b=-7}},c=s\"#\u{10ffff}[\u{6f22}\\\"\"}");
+  Case("b.\tb=[\u{d}\n\t2\n, '''#[\u{85}'a\n\u{85}\n\u{85}\n\"b c\t''']\n",
+       "{b={b=[2,s\"#[\\u0085'a\\u000a\\u0085\\u000a\\u0085\\u000a\\\"b c\\u0009\"]}}");
+  Case("[[\"\\u0061\".c]]\na.c = { c='\\\t'}\t#\u{e9}\n[[b.a]]\na.c = 23:20:14.360116606836 # note",
+       "{a={c=[{a={c={c=s\"\\\\\\u0009\"}}}]},b={a=[{a={c=T23:20:14.360116}}]}}")
+END Cases6;
+
+PROCEDURE Cases7(Case: Check);
+BEGIN
+  Case("b=-9223372036854775809",
+       "refused");
+  Case("a=\"\\rb c\\b\"\nc=[9010-02-07T23:29:47-23:59\n, # c ]\n\"\\f\\f\\u00e9\\n\u{6f22}\"\n, # c ]\n6\u{d}\n\t,\nfalse # c ]\n] \n # note\na=-4\t#\u{e9}",
+       "refused");
+  Case("[[b.b.\"a\"]] # note\n b = {'b'.b = 1900-02-17 }\na\t=  0001-10-29 18:20:34.6852-00:00\u{d}\n c.b.\"\"\t= {} \u{d}\n\n [ a.''.b]\n\"\" = {'c d'.\tb={ }, b = \"[\\\"\u{2028}\\u+D7FF\t\\u007f#\t\", 'a.b'\t=  false}\t#\u{e9}\n",
+       "refused");
+  Case("\"\\u0061\" = [\u{d}\n\ttrue\u{d}\n\t # c ]\n]\u{d}\n  \n[c.c.\"k\u{e9}\u{1f41f}\"]\n[ \"\\\"\\n\".\"\\u0061\".'\"c d' ]\u{d}\n [['a.b'.\t\"a\".\tb]]\u{d}\nc=[\u{d}\n\t+66758740152\n,\n+nan\n,true ,\"\"\"\\t\\ \t\u{d}\n  \n =\t=\\u0000\\\"\u{85}\"\"\" # c ]\n] # note\n\t#\u{e9}\n \n",
+       "{a=[true],c={c={\"k\u{e9}\u{1f41f}\"={}}},\"\\\"\\u000a\"={a={\"\\\"c d\"={}}},\"a.b\"={a={b=[{c=[66758740152,nan,true,s\"\\u0009=\\u0009=\\u0000\\\"\\u0085\"]}]}}}");
+  Case("[[\"\\u0061\".\ta.\ta]]\n[[a]]\n\"a.b\"=[]\nc\t=  true # note\nb = false\n[[b.a.c]]",
+       "refused");
+  Case("'c d'.b.\"\"='''[\n=\"'''\n [[c . a]]\n[c . c]\t#\u{e9}\u{d}\n [ 'c d' . c ]\u{d}\n [a,.b] \u{d}\n b.a.c\t=  'b ca' # note\n[b.a ]\u{d}\n",
+       "refused");
+  Case("c=[ # c ]\n{ b . c\t=  [ # c ]\n'\u{e9}=',\"\"\"'\\n\\u00e9\u{2028}\\U0010FFFF\\\"\"\"\" # c ]\n, # c ]\nfalse ], \"k\u{e9}\u{1f41f}\".\t\"k\u{e9}\u{1f41f}\".\t\"a\" = -0.79 }\u{d}\n\t,\"\u{2028}#\u{1f41f}\\\"\\u0000\",]\u{d}\n",
+       "{c=[{b={c=[s\"\u{e9}=\",s\"'\\u000a\u{e9}\\u2028\u{10ffff}\\\"\",false]},\"k\u{e9}\u{1f41f}\"={\"k\u{e9}\u{1f41f}\"={a=fbfe947ae147ae148}}},s\"\\u2028#\u{1f41f}\\\"\\u0000\"]}");
+  Case("c . c . c\t=  \"\\f\t\"\n\"\\u0061\".\tb = '\t\t\"\\\t]b c\u{6f22}'\u{d}\n",
+       "{c={c={c=s\"\\u000c\\u0009\"}},a={b=s\"\\u0009\\u0009\\\"\\\\\\u0009]b c\u{6f22}\"}}");
+  Case("[[] # note\n[ a ]]\t#\u{e9}\n",
+       "refused");
+  Case("b.b = false\u{d}\n [c.\tb] \n[[b.\tc]]\nc\t=  \"\"\"\\n\"\"\"\n",
+       "{b={b=false,c=[{c=s\"\\u000a\"}]},c={b={}}}");
+  Case("\"\\\"\\n\".a.c = '\u{85}' \n [ c ]\u{d}\n[ a ]\u{d}\n12\t=  { } # note\n \"k\u{e9}\u{1f41f}\".c=-5.98390651908E-95 # note\n a=false \n[ c.b ] # note\n [ a.b]\t#\u{e9}\u{d}\n a = 0b1011100001111110100100\u{d}\n",
+       "{\"\\\"\\u000a\"={a={c=s\"\\u0085\"}},c={b={}},a={12={},\"k\u{e9}\u{1f41f}\"={c=fac5ff4309e8d3d4e},a=false,b={a=3022756}}}");
+  Case("[ [b.c]] # note\n[c] \u{d}\n b . c = [\u{d}\n\t891400 # c ]\n, { a.b = 1.7976931348623157e308, c . c = '\u{2028}\u{1f41f}\"', c.b\t=  0b100110100010111}\u{d}\n\t]\u{d}\n [ a ]\n",
+       "refused");
+  Case("b = 636442098333584156 # note\na = -7766890240435192 \nc\t=  { b\t=  06:51:07}\n[[b.a-b_C]] ",
+       "refused");
+  Case("b.\tb.\tc = true\t#\u{e9}\nb.\ta = 'a\t\"b c'\na-b_C.b = -99460.53330_35001E+04 # note",
+       "{b={b={c=true},a=s\"a\\u0009\\\"b c\"},a-b_C={b=fc1cda43c8a847aea}}");
+  Case(" c.c = false # note\n[a ]\n[\"k\u{e9}\u{1f41f}\".\t\"\\u0061\"]\u{d}\n \u{d}\nb.\tb = 0001-10-28T23:51:11\t#\u{e9}\u{d}\n [['']]\u{d}\n [ a . a] \nc=+0.7633491064863e304\n",
+       "{c={c=false},a={a={c=f7f06433f6258cf67}},\"k\u{e9}\u{1f41f}\"={a={b={b=0001-10-28T23:51:11.000000}}},\"\"=[{}]}");
+  Case("[ a ]\u{d}\na.\"\" = {a?= -863_6939} \n[[c]]\n",
+       "refused");
+  Case("['c d'] \nb.\t\"\\\"\\n\".\tc=9999-10-31t23:55:49-07:00\nc=02:35:36 # note",
+       "{\"c d\"={b={\"\\\"\\u000a\"={c=9999-10-31T23:55:49.000000+-420}},c=T02:35:36.000000}}");
+  Case(" a.\tc = 2023-07-30\nb.c.b\t=  4\n''.\tb.\ta=00:08:20\n",
+       "{a={c=2023-07-30},b={c={b=4}},\"\"={b={a=T00:08:20.000000}}}");
+  Case("[[c.c]] \n12.a = \"\"\"\"a]a\"#[\\n\u{2028}\"\"\"\nb='[\u{2028}a=a#a'\n\t#\u{e9}\nb = 3 \nb . a='''[=\t#''\n'a\u{1f41f}'''\t#\u{e9}",
+       "refused");
+  Case("a.\t\"k\u{e9}\u{1f41f}\" = 0001-06-30T04:08:46.5 \n \"\".b = 4 \n b.\ta = 5\u{d}\nc.\ta.\ta='b c\\'\na.b=+96780378790336 \u{d}\n",
+       "{a={\"k\u{e9}\u{1f41f}\"=0001-06-30T04:08:46.500000,b=96780378790336},\"\"={b=4},b={a=5},c={a={a=s\"b c\\\\\"}}}");
+  Case("[ \"\\\"\\n\" . a]",
+       "{\"\\\"\\u000a\"={a={}}}");
+  Case("[a]\n[[a]]\nc . b . a\t=  ']][\"ab c\u{6f22}'\t#\u{e9}\n[[c.b.12]]\t#\u{e9}\n\n[c ]",
+       "refused");
+  Case("[[b]]\nc=\"\\uD7FF\"\t#\u{e9}\na.\tc\t=  0o131432365710516456\nb={}",
+       "{b=[{c=s\"\u{d7ff}\",a={c=3150821011397934},b={}}]}");
+  Case(" [a]\na . 12\t=  true\u{d}\n \n[c]\n ]\n [a . c ]\n a=[0b10100011010000000011000\u{d}\n\t, { b = [\u{d}\n\t]}\n, # c] \u{d}\n",
+       "refused");
+  Case(" [ b]\u{d}\nc\t=  9999-03-31t22:07:14.1667138713-07:00\u{d}\nb='a\"\"[\\'\n\t#\u{e9}\n[[a]]\u{d}\na\t=  true\nc\t=  \"\"\"'\"\"\"\t#\u{e9}\u{d}\n[[c.\t\"a\"]] \u{d}\n\n[[c . '' . \"k\u{e9}\u{1f41f}\"]]\t#\u{e9}\n",
+       "{b={c=9999-03-31T22:07:14.166713+-420,b=s\"a\\\"\\\"[\\\\\"},a=[{a=true,c=s\"'\"}],c={a=[{}],\"\"={\"k\u{e9}\u{1f41f}\"=[{}]}}}");
+  Case(" a.c.b={ } \u{d}\na.b=\"\"\"\u{85}\n\\n\u{1f41f}b c]\"aa\\\\\"\"\"\t#\u{e9}\na . c . \"\"=[ # c ]\n]\u{d}\n[[\"\".\t'c d']] # note\n[c.\tb]\t#\u{e9}\nc\t=  2000-01-30 23:27:29.66212+00:00 \n'a.b'.\ta-b_C={ \"\".b.c = 2024-04-30 00:3358.7-23:59, c.a=9999-12-03T04:04:50.71955Z } \n",
+       "refused");
+  Case("a.a\t=  0o006150\u{d}\n c.b = [-0.82897607 # c ]\n, {c\t=  7 } ,\u{d}\n\t0o6721660535\n]\u{d}\n[[b.c.a]]\t#\u{e9}\n[[\"a\".c]]\n a=4 \n b.\tc = { b . a='''=\u{1f41f}=]a\"\u{d}\n\u{d}\nb c''', b.b=[ ]} \u{d}\n",
+       "{a={a=3176,c=[{a=4,b={c={b={a=s\"=\u{1f41f}=]a\\\"\\u000a\\u000ab c\",b=[]}}}}]},c={b=[fbfea86f8d2ba21a4,{c=7},927424861]},b={c={a=[{}]}}}");
+  Case("{c]]\u{d}\n",
+       "refused");
+  Case("[ c ] # note\u{d}\nc.\tb.\ta='''\u{85}[\"#''' \n \n",
+       "{c={c={b={a=s\"\\u0085[\\\"#\"}}}}");
+  Case("a-b_C.c=23:41:48\t#\u{e9}\n[[c]]\u{d}\n\u{d}\n[ a]\n \"\".\tc.\tb=true\n [ b ] \nc=\"\"\"\u{2028}\u{2028}\\ \t\u{d}\n  \n \"##\u{e9}\u{d}\n",
+       "refused");
+  Case("b=[\u{d}\n\t]",
+       "{b=[]}");
+  Case("[b.\t''] # note\na = [{ }\u{d}\n\t\n]\u{d}\n[ a]\u{d}\n  # note\nb = { c\t=  true, b.a-b_C.c = true }\u{d}\na . a . a = [ # c ]\n2023-06-04\n,'=\t=\u{85}=[#'\u{d}\n\t,\u{d}\n\t0b1101111111#01000110111001100111001000111, +1267140020\n\n]\u{d}\n [a . a . c ] \n[b.b.b] # note\u{d}\nb = 6 # note\u{d}\na=-9e300\n",
+       "{b={\"\"={a=[{}]},b={b={b=6,a=ffe6ae0c41900844f}}},a={b={c=true,b={a-b_C={c=true}}},a={a={a=[2023-06-04,s\"=\\u0009=\\u0085=[#\",895]},c={}}}}");
+  Case("c.\tb = -4.47343301271016953156 # note\nc.a = true",
+       "{c={b=fc011e4cb9fa9bf6b,a=true}}");
+  Case(" c . c . c\t=  {'' = [ false , # c ]\n-0.901021705\u{d}\n\t, # c ]\n'b c',0o1766152762760 # c ]\n, # c ]\n], b\t=  -0.3420273232748}\t#\u{e9}\u{d}\n # note\u{d}\n c.b = 0.2239\u{d}\n b\t=  { }\t#\u{e9}\n\t#\u{e9}\na.b\t=  \"#\t\\r\\f\u{6f22}\t\"\t#\u{e9}\na.\t'c d'.\tb = { }\u{d}\n",
+       "{c={c={c={\"\"=[false,fbfecd52b787ec1d2,s\"b c\",136124818928],b=fbfd5e3c691f36f96}},b=f3fcca8c154c985f0},b={},a={b=s\"#\\u0009\\u000d\\u000c\u{6f22}\\u0009\",\"c d\"={b={}}}}");
+  Case(" b.12.b=-48416405929\t#\u{e9}\nc.b=6 # note\na-b_C=[ ] # note\n",
+       "{b={12={b=-48416405929}},c={b=6},a-b_C=[]}");
+  Case("[c ] \n[[c . 12]]\t#\u{e9}",
+       "{c={12=[{}]}}");
+  Case("[ a.\tc ]\t#\u{e9}\n[[c]]\t#\u{e9}\n c=5e-324\n\"\\\"\\n\" . b = 01:37:17.73570850\t#\u{e9}\n [ b.a]\n'c d'  = 0x8A8B8Ec5a2B0c1\t#\u{e9}\nc=0b000101011110\t#\u{e9}\u{d}\n",
+       "{a={c={}},c=[{c=f1,\"\\\"\\u000a\"={b=T01:37:17.735708}}],b={a={\"c d\"=38996992103461057,c=350}}}");
+  Case("[[b.c]]\n[[b.\"k\u{e9}\u{1f41f}\"]] \n c\t=  \"\\b\"\n[[\"\" . c]]\u{d}\n",
+       "{b={c=[{}],\"k\u{e9}\u{1f41f}\"=[{c=s\"\\u0008\"}]},\"\"={c=[{}]}}");
+  Case(" [ b.\tc..\tb ] # note\nb = +16806773 \n c\t=  {a.''\t=  +9} \na = '\u{1f41f}]\u{1f41f}'\n\"\\\"\\n\"=true\n",
+       "refused");
+  Case("b = \"a\\u0000\u{2028}\u{85}\\u00e9b c\" \u{d}\n a.a\t=  0001-01-28 23:07:28.623806830402Z\t#\u{e9}\n",
+       "{b=s\"a\\u0000\\u2028\\u0085\u{e9}b c\",a={a=0001-01-28T23:07:28.623806+0}}");
+  Case("b\t=  746_800314\t#\u{e9}\n [ \"\\\"\\n\".c ] \n [a ]\u{d}\n",
+       "{b=746800314,\"\\\"\\u000a\"={c={}},a={}}");
+  Case("[a ]\u{d}\n [b] # note\n b.c = -2387445278048499871.5125662263781133\n[c ]\n",
+       "{a={},b={b={c=fc3c090f46a6361dc}},c={}}");
+  Case("b.\tb.\ta=\"\"\"\\u00e9\\b\"\"\"\na=0o4025\n\n[[c.\tb]] \u{d}\n\t#\u{e9}\nc = {c=+8 }\n 12 = 0x1 \u{d}\nb=false\n",
+       "{b={b={a=s\"\u{e9}\\u0008\"}},a=2069,c={b=[{c={c=8},12=1,b=false}]}}");
+  Case(" [a]\na.b = -9298418264527_01\nc=516765 # note\n [c ]\n[b.12]\n",
+       "{a={a={b=-929841826452701},c=516765},c={},b={12={}}}");
+  Case(" a\t=  '\u{e9}'\n[b.\tc ] # note\n\"\\\"\\n\".\tc = [\n0xAF5bCa55444\u{d}\n\t,{a='#\u{2028}#\t', 'a.b' . a\t=  true, c . c . c = {a = 'ab c]\u{2028}\u{6f22}#\"', c . b . c = 0b0000001110000, '' = '''b c''a'=''\u{d}\n'''}} # c ]\n\n] \u{d}\n b\t=  +538376341293302987\nc.c.b=\"[\\r\u{1f41f}\"\t#\u{e9}\u{d}\na . a = '''b c\\b c\t\"\"\\\t'a'''\n [ c]\n",
+       "{a=s\"\u{e9}\",b={c={\"\\\"\\u000a\"={c=[12050548216900,{a=s\"#\\u2028#\\u0009\",\"a.b\"={a=true},c={c={c={a=s\"ab c]\\u2028\u{6f22}#\\\"\",c={b={c=112}},\"\"=s\"b c''a'=''\\u000a\"}}}}]},b=538376341293302987,c={c={b=s\"[\\u000d\u{1f41f}\"}},a={a=s\"b c\\\\b c\\u0009\\\"\\\"\\\\\\u0009'a\"}}},c={}}");
+  Case("[[b.c]] # note\n [ c.\ta]\na.b.'a.b'\t=  {\"a\"\t=  -7, c . a = { a.\ta = {a\\.b.b='\\\u{2028}=\u{2028}=a'} }} \n",
+       "refused");
+  Case("\"\\u0061\".\tc.\tb=[ # c ]\n]\nb . c={ \"\\u0061\" = 0.4276132e02, b.c.\"k\u{e9}\u{1f41f}\"\t=  +8, c.b = -701012353588} # note\u{d}\n",
+       "{a={c={b=[]}},b={c={a=f40456172ef0ae536,b={c={\"k\u{e9}\u{1f41f}\"=8}},c={b=-701012353588}}}}");
+  Case("\"k\u{e9}\u{1f41f}\"=\"\"\"\u{6f22}\"\"\u{e9}\u{1f41f}\\U0T010FFFF\\U0010FFFF\\b\\n\\U0010FFFF\"\"\"\n [\"\\u0061\"]\n[[b]]\nc.'b'={ } # note\na.c=\"\"\"\\uD7FF\\U0001F41f\n'\\u0000\\r\u{6f22}\\uD7FF[\"\"\" # note\nc.a.c = 1.7976931348623159e308\t#\u{e9}\u{d}\nb . a=[\u{d}\n\t]\n[[''.a.c]]\n",
+       "refused");
+  Case("[ a.c]\u{d}\n[[c]]\u{d}\n c = {}\nb.b .b = 0b00111000010100010000101001111010110110010100111000001101010 # ~ote\n  # note\n[ \"\" ]\n",
+       "{a={c={}},c=[{c={},b={b={b=126813633187049578}}}],\"\"={}}");
+  Case("c=0b10\na.a.b = \"\"\"a\"a[\"\"\"\n\"a.b\" = 0o4677546056320237157 \na=[ # c ]\n5 ,\ntrue\u{d}\n\t\u{d}\n\t]\n[[c]]\na\t=  0x8000000000000000",
+       "refused")
+END Cases7;
+
+PROCEDURE Cases8(Case: Check);
+BEGIN
+  Case("a='#'\u{d}\n[\"k\u{e9}\u{1f41f}\".b.b]\n[[c]]\t#\u{e9}\n a\t=  '=#'\n'' . a = 2024-07-29T23:37:13+00:00 \u{d}\nb = [ # c ]\n{  },}\n,\u{d}\n\t]\n",
+       "refused");
+  Case("b=-7e-305\t#\u{e9}\n \n[a]\n c=\"\\t\\U0001F41f\\t\u{6f22}\\n\\U0010FFFF\" # note\n'a.b'\t=  \"][\\u007f\\r[]\\uE000\\\"\" # note\n \t#\u{e9}\nb = \"\"\"\\b\\u0000\\U0001F41f[\t\\U0001F41f\n\\\\\"\"\"\n",
+       "{b=f80c893ed0c808ec6,a={c=s\"\\u0009\u{1f41f}\\u0009\u{6f22}\\u000a\u{10ffff}\",\"a.b\"=s\"][\\u007f\\u000d[]\u{e000}\\\"\",b=s\"\\u0008\\u0000\u{1f41f}[\\u0009\u{1f41f}\\u000a\\\\\"}}");
+  Case("[ b . b] # notnote\na.\tc='='''''''\n",
+       "refused");
+  Case("c\t=  {\"\\\"\\n\".\tb = 9, c . a . b = '''\u{d}\nb c c\u{d}\n\u{6f22}]\\#'''}\u{d}\n a = {b = ']\u{2028}\\\\\u{2028}\"', a-b_C.c=[\n0.736529211532675482\n] } \n [ a-b_C.'a.b' ] # note\n 12.\ta.\tb = 0o721\n[b . a . c ]\n[b.c.\"a.b\" ]\u{d}\nc . a . b = -9213_00544\t#\u{e9}\na.b = false\n",
+       "{c={\"\\\"\\u000a\"={b=9},c={a={b=s\"b c c\\u000a\u{6f22}]\\\\#\"}}},a={b=s\"]\\u2028\\\\\\\\\\u2028\\\"\",a-b_C={c=[f3fe791a5b5829bb5]}},a-b_C={\"a.b\"={12={a={b=465}}}},b={a={c={}},c={\"a.b\"={c={a={b=-921300544}},a={b=false}}}}}");
+  Case(" ]\n[[a]]\t#\u{e9}i",
+       "refused");
+  Case("[ a ]\u{d}\n[[\"k\u{e9}\u{1f41f}\"]] # note\nc\t=  +58300475737907e+15\n",
+       "{a={},\"k\u{e9}\u{1f41f}\"=[{c=f45e78c20be5329de}]}");
+  Case("b\t=  {}\u{d}\n a.\u{10}a.\tc\t=  0xd0Ae9\t#\u{e9}\n c=+481_28\u{d}\n",
+       "refused");
+  Case("[ b.\tb ] # note\n a . c . c\t=  [ # c ]\n{c\t=  '\u{2028}\"\\\u{2028}[\\' }\u{d}\n\t]\t#\u{e9}\n [ '' . a ]\u{d}\n \"a\"=-0.0 \n [ c.b]\u{d}\n a.b\t9  2023-05-31\n[[\"\\\"\\n\"]]\t#\u{e9}\u{d}\n b.c\t=  { c . c=[ # c ]\n] } # note\u{d}\n",
+       "refused");
+  Case(" b.b.a = true\u{d}\n [[c]]\n\"k\u{e9}\u{1f41f}\"='\u{2028}b c'\u{d}\nb.\tb=0o527+1251261731730556\n\n [ b.a-b_C ]\n",
+       "refused");
+  Case(" [[a . \"\"]] \n c.\t\"\"=54023918652563\t#\u{e9}\nb.c=+70989353595\nb.b.c=9\nb.a.\"\\\"\\n\" = [ ]\u{d}\nb . \"\\\"\\n\"\t=  \"\"\"#\\uD7FF'\t\\b\"\"\"\n \t#\u{e9}\n [ b.b ]\t#\u{e9}\nc\t=  true\n b\t=  '''\u{d}\n\u{6f22}'''\n",
+       "{a={\"\"=[{c={\"\"=54023918652563},b={c=70989353595,b={c=9},a={\"\\\"\\u000a\"=[]},\"\\\"\\u000a\"=s\"#\u{d7ff}'\\u0009\\u0008\"}}]},b={b={c=true,b=s\"\u{6f22}\"}}}");
+  Case(" [a] a . \"Lu0061\" . c={ } \nb = -nan\n",
+       "refused");
+  Case("[ ''] # note\n b . b\t=  true\t#\u{e9}\n",
+       "{\"\"={b={b=true}}}");
+  Case("a-b_C.a='''a['a\t]'\"\\'''\t#\u{e9}\nc = true\t#\u{e9}\u{d}\na.c\t=  +inf # note\n [['a.b']]\n-a = false\n c.\ta-b_C = 2180\n[ b ] \n \"\\u0061\" . \"\\u0061\"\t=  0.2437164e300\t#\u{e9}\n[ b.c ]\t#\u{e9}\u{d}\n",
+       "{a-b_C={a=s\"a['a\\u0009]'\\\"\\\\\"},c=true,a={c=f7ff0000000000000},\"a.b\"=[{-a=false,c={a-b_C=2180}}],b={a={a=f7e174a822e27fedd},c={}}}");
+  Case(" b='''\\\\\n\u{2028}]#[#[b c''\\''' \u{d}\na\t=  -0.206723e-01\n",
+       "{b=s\"\\\\\\\\\\u000a\\u2028]#[#[b c''\\\\\",a=fbf952b1e91bb7ec7}");
+  Case("[\"k\u{e9}\u{1f41f}] # note\u{d}\n",
+       "refused");
+  Case("a = +56442145626 \n \"a.b\" . c\t}=  \"b c\\u0000\u{6f22}\"\n c.c=[ # c ]\n64751684165,\n+nan # c ]\n] # note\n[\"\"]\n",
+       "refused");
+  Case(" # note\n[ c.\t''.\ta ]\n c\t=  2.129639639555\t#\u{e9}\na\u{1}=  true\n[[\"a.b\"]]\u{d}\n [a]\t#\u{e9}\n [[b.\ta]]\u{d}\n [ '' ] # note\u{d}\n",
+       "refused");
+  Case("a.b = 0969-04-29\nc.c.'a.b'\t=  {}\nc\t=  \"\"\"\\U0001F41f\\u00e9\\n\\u0000\\u007f\n\u{6f22}\\r\\ \t\u{d}\n  \n \\u00e9\"\"\" # note\nc.a.a\t=  \"b c\\\\\\uD7FF\"\n[ b ]\nc = [ [\u{d}\n\t{b\t=  \"\"\"\"\"\\u0000\\r\\\n]\\f\"\"\", a=0o506074030010370, b=true },\n], ']#\tab c\u{6f22}b c',0 ,2024-06-30t23:19:28.4459051\u{d}\n\t]",
+       "refused");
+  Case("[ a] # note\nb\t=  '''=]a''' \u{d}\n a .!c . c\t=  -92267318849748112\na-b_C = { c.c\t=  [9999-05-28T00:59:24+00:00 ,{c . \"a.b\" = 2.4703282292062327e-324 }\n,\u{d}\n\t+0.785763059690171_77572E7, # c ]\n1620-10-28\n\n], \"a.b\"\t=  [], c.a = 4e303 } # note\n [ 'b'.b ]\u{d}\n '' . a = \"\\t\u{6f22}=\\uE000\\U0010FFFF\\U0010FFFF\" # note\n",
+       "refused");
+  Case("c={b.c = +0.33109573E-70 }\n\nc.\tc.\tb = \"\"\"a\\uD7FF\"\"\"\n\"\\u0061\".c.b\t=  false",
+       "refused");
+  Case("c=\"B\" \u{d}\n\u{d}\n",
+       "{c=sB}");
+  Case("[c.\tb] # note\nc=[\n+inf, # c ]\n2,\n6 , ]\n[ c.b.b ]\t#\u{e9}\u{d}\n a-b_C=2024-12-29\u{d}\nc=\"\"\"\"\"\"\na\t=  true\n[b.\tb.\t\"\\\"\\n\" ] # note\na.b = '''=\u{d}\n'''\n b=\"\"\t#\u{e9}\n'c d' = true\u{d}\nc . c=0b0111110001001001_0101010110101101011101001100100001110011011\u{d}\n",
+       "{c={b={c=[f7ff0000000000000,2,6],b={a-b_C=2024-12-29,c=s\"\",a=true}}},b={b={\"\\\"\\u000a\"={a={b=s\"=\\u000a\"},b=s\"\",\"c d\"=true,c={c=279868235546248091}}}}}");
+  Case("c=+857747042245671.174408038905261\n[[a.c.a]]\u{d}\n [a] \u{d}\na.c=[ # c ]\nfalse\n,\u{d}\n\t9751495318288510e+8,{  } ,\n2000-07-07\u{d}\n\t,]\u{d}\n [[''.c]]\n",
+       "{c=f430860ee5e14e139,a={c={a=[{}]},a={c=[false,f44e9cfdec9135620,{},2000-07-07]}},\"\"={c=[{}]}}");
+  Case(" 12\t=  'ab c\u{e9}a\\#b c\u{1f41f}'\nc = -0.0\nb . \"\\. \"\\u0061\" . c\t=  0.962235e-03 \n[ a.a ]\t#\u{e9}\u{d}\na.\tc=[ +0\n, ] \n\t#\u{e9}\nc.\"k\u{e9}\u{1f41f}\".a = [ ]\t#\u{e9}\n",
+       "refused");
+  Case(" [ a.b]\t#\u{e9}\n[[c]] # note\n a.'c d'\t=  {b\t=  [ \"\"\"[\"\"\"\u{d}\n\t\u{d}\n\t] } # note\nc = [ [true,\u{d}\n\t1.7976931348623159e308\n,-9223372036854775808\u{d}\n\t # c ]\n] ] # note\n",
+       "{a={b={}},c=[{a={\"c d\"={b=[s\"[\"]}},c=[[true,f7ff0000000000000,-9223372036854775808]]}]}");
+  Case("\"\\\"\\n\"\t=  {  } # note",
+       "{\"\\\"\\u000a\"={}}");
+  Case(" b=0o47055423447615\n [[c . a . a]]\t#\u{e9}\n \"\" = 0xA3A0C_3f6AA2BE31\n[ a]\t#\u{e9}\n a.c=\"\"\"#[\\f\u{1f41f}\"\"\\\"\\uE000\"\t\"\"\" # note\n [['c d']] # note\nb\t=  0.668_6742\t#\u{e9}\u{d}\n [ c.b ]\u{d}\nb={} \n",
+       "{b=2686171631501,c={a={a=[{\"\"=736914955540020785}]},b={b={}}},a={a={c=s\"#[\\u000c\u{1f41f}\\\"\\\"\\\"\u{e000}\\\"\\u0009\"}},\"c d\"=[{b=f3fe565c76f95ba11}]}");
+  Case("b=0 # note\na . b\t=  { }\na\t=  { a.a = true, b=3.9814290560_0841137E2} \n[[c]]\t#\u{e9}\na = [ 0b011010100100011111110111010111100011101001111011110111011,]\nb . a . \"\\u0061\"={b.c.c\t=  [false # c ]\n,\n{ c.a.b = 0xcF3AdC27d2},'\u{6f22}a' , # c ]\n] }\t#\u{e9}",
+       "refused");
+  Case(" [b.a ]\t#\u{e9}\nb = [\u{d}\n\t\"\\uD7FF\\u00e9\"\u{d}\n\t,\n[ 9999-12-31 # c ]\n, [\ntrue , false\n,\u{d}\n\t+43267607379641, # c ]\n], # c ]\ntrue\u{d}\n\t,\u{d}\n\t]\u{d}\n\t,2023-06-29 # c ]\n,\n'\u{2028}=\u{e9}]']\t#\u{e9}\nc.12 = 2023-03-29T23:37:19.1885\na = 7.9_51 # note\n [c.\"k\u{e9}\u{1f41f}\" ]\n [c.\tc.\tb] \nb=1.7976931348623159e308 \n\t#\u{e9}\n \n",
+       "{b={a={b=[s\"\u{d7ff}\u{e9}\",[9999-12-31,[true,false,43267607379641],true],2023-06-29,s\"\\u2028=\u{e9}]\"],c={12=2023-03-29T23:37:19.188500},a=f401fcdd2f1a9fbe7}},c={\"k\u{e9}\u{1f41f}\"={},c={b={b=f7ff0000000000000}}}}");
+  Case("[ c]\nb=2000-11-30T00:53:56.0799452-23:59\t#\u{e9}\n[b.b ]\t#\u{e9}\n b=true \nc.\"a\".a = \"\"\"b c=\\u0000\\b\u{1f41f}\t\u{e9}\\f=\"\"\"\u{d}\n[['c d']] \u{d}\n",
+       "{c={b=2000-11-30T00:53:56.079945+-1439},b={b={b=true,c={a={a=s\"b c=\\u0000\\u0008\u{1f41f}\\u0009\u{e9}\\u000c=\"}}}},\"c d\"=[{}]}");
+  Case("  \"a\" . b . \"\\\"E='#' # note\u{d}\n",
+       "refused");
+  Case("[[\"\\\"\\n\".b.a]",
+       "refused");
+  Case("[ 'a.b' . c . \"\\u0061\" ]\t#\u{e9}\na\t=  0o513136371620151\nb\t=  -0.48624527\t#\u{e9}",
+       "{\"a.b\"={c={a={a=22758828744809,b=fbfdf1ea47b1f0529}}}}");
+  Case(" ['c d'.\tb@ note\n\"[c]\n[a]\u{d}\n a.\"a.b\"\t=  false\t#\u{e9}\u{d}\nb=true\n \n[[\"k\u{e9}\u{1f41f}\".b]]\t#\u{e9}\u{d}\na.c = \"\"\"\\U0001F41f\t\\u007f\"\"\" # note\n c\t=  {b.a.\"k\u{e9}\u{1f41f}\"=0o7}\n",
+       "refused");
+  Case(" c = 0001-04-30=T23:25:43.45906\t#\u{e9}\u{d}\n[ .\"\\\"\\n\" . \"a\"]\n",
+       "refused");
+  Case("b.\"\\u0061\".a='\u{2028}\\\u{85}'\n'' = -48 # note\n [ a.c.b ] # note\n \"a.b\"=[ # c ]\n[\"\"\"\\bb c\"a\t\u{6f22}\"\"\"\u{d}\n\t,\u{d}\n\t{ c . c\t=  00:24:59.473620, a.a\t=  0o55_7154350373504002452 }\n,\u{d}\n\t28475481172023713105E-5 # c ]\n,\n4 \u{d}\n\t] , # c ]\n-8.1388484756e308] \nb = '\"\\\u{e9}'\t#\u{e9}\na\t=  { b.'b'.a = -0.8_.8_386704E+50} # note\n",
+       "refused");
+  Case("[a ]\n  # note\u{d}\nb.\tc\t=  +8\t#\u{e9}\n",
+       "{a={b={c=8}}}");
+  Case("\n[[c]] \nc.c\t=  false\n[ a ] # note",
+       "{c=[{c={c=false}}],a={}}");
+  Case(" c.b=[ # c ]\n{a=-737, c\t=  -0.83327956527972683 } # c ]\n] # note\na = {c\t=  +2083621} \u{d}\n \u{d}\n [[''.\"a\"]]\u{d}\n c='''\\\n]\u{6f22}'a]''' \n[b ] \u{d}\n 'b'.\"\"\"\\uE000\\t\"\"\" \n",
+       "refused");
+  Case("'b'\t=  0o13077571674750526\u{d}\nc.\t'.b' = [ ]\n [ a.a ] # note\u{d}\n",
+       "{b=391408136737110,c={\".b\"=[]},a={a={}}}");
+  Case(" ['c d' ]\t#\u{e9}\nc.b\t=  2023-02-28T06:28:51.532979379 \na = 5.41e+42\t#\u{e9}\u{d}\n[a]\nb = -4.993431791e16 \na=2024-08-04 23:11:51.96621\n",
+       "{\"c d\"={c={b=2023-02-28T06:28:51.532979},a=f48cf0d47d1f4ed64},a={b=fc3662cdfec241030,a=2024-08-04T23:11:51.966210}}");
+  Case("[[c.c]]\na.c.a = false # note\na.\tc.\t'b'\t=  +0.925e308",
+       "{c={c=[{a={c={a=false,b=f7fe0772e0f13b32e}}}]}}");
+  Case("'a.b'=\"\\\"'\\U0010FFFF\\r\"\t#\u{e9}\n b\t=  [ # c ]\n[' ,[ # c ]\n'''''' ,~:40:02.16320, 18825\u{d}\n\t,[\u{d}\n\t]\n]]\na-b_C = \"#\t\"\t#\u{e9}\n[a]\t#\u{e9}\u{d}\n[c]\n c\t=  [ 4, # c ]\n] \n b.\tb\t=  23:22:47\u{d}\n a=\"\u{2028}=\u{2028}\\u007f\t[\u{85}\t\"\u{d}\n [ \"\" . \"k\u{e9}\u{1f41f}\"] \n",
+       "refused");
+  Case("[[\"\"]] # note\n[['c d']]\u{d}\nc = {a = {\"a.b\".\"k\u{e9}\u{1f41f}\" = {a = \"\\r\\t\\\\\u{e9}\\uD7FF\\f\", c\t=  \"\"\"\"\"\"}, a.\tc = false, a.\tb.\tb={} }}\u{d}\n b.\"\\u0061\"=inf\u{d}\n",
+       "{\"\"=[{}],\"c d\"=[{c={a={\"a.b\"={\"k\u{e9}\u{1f41f}\"={a=s\"\\u000d\\u0009\\\\\u{e9}\u{d7ff}\\u000c\",c=s\"\"}},a={c=false,b={b={}}}}},b={a=f7ff0000000000000}}]}");
+  Case("b.\t'a.b'.\tc\t=  0b101001001100\n[['b' . b]]\u{d}\n \"a.b\"\t=  0\n[a.b ]\n[c] \na=1_000\t#\u{e9}\n[ c.\tc] # note\u{d}\n b=-0.7635\n c.\"\\\"\\n\".c\t=  3372269769163\n\"\".'c d' = [ ]\t#\u{e9}\n",
+       "{b={\"a.b\"={c=2636},b=[{\"a.b\"=0}]},a={b={}},c={a=1000,c={b=fbfe86e978d4fdf3b,c={\"\\\"\\u000a\"={c=3372269769163}},\"\"={\"c d\"=[]}}}}");
+  Case("b . b . ''\t=  {c . a . b={a\t=  6 }, a=0b111011000010010100000101000001011001110111100}\n [['b' . a]]\na . b\t=  -1992\nc.\ta.\tc = [ # c ]\n+1231623632358 # c ]\n,false\u{d}\n\t,\u{d}\n\t] # note\n",
+       "{b={b={\"\"={c={a={b={a=6}}},a=32455467774908}},a=[{a={b=-1992},c={a={c=[1231623632358,false]}}}]}}");
+  Case(" [[a.\t\"a.b\"]]\u{d}\nb . a . c=23:44:32.8659371\t#\u{e9}\n [ 12 ] \u{d}\n\"\\u0061\".102.c\t=  -90\n c.a = 4\n\"\\\"\\n\"\t=  { c = 1900-06-30 23:00:21.755387437 12\t=  false\u{d}\nb\t=  1.424426\t#\u{e9}\n",
+       "refused");
+  Case("c.\tb=-410861355\t#\u{e9}\na=false\nb.a = \"\\\\'\u{1f41f}\\tb c\\\\\\u0000\\n\"\t#\u{e9}\n[[a.\t'c d']] \n[[c.\tb]] # note\nb=''''\u{2028}\\\u{d}\n\u{6f22}''\u{1f41f}\"''' ",
+       "refused");
+  Case("\"k\u{e9}\u{1f41f}\".a = -0.0\n",
+       "{\"k\u{e9}\u{1f41f}\"={a=f8000000000000000}}");
+  Case("\"k\u{e9}\u{1f41f}\" . b = [ 1.7976931348623159e308 #$c ]\u{1f}\n]\u{d}\nc\t=  0o451640 # note\n[[\"\\u0061\"]] \n a.'a.b'\t=  true\n [[\"k\u{e9}\u{1f41f}\".\"a\".'c d']]\t#\u{e9}\u{d}\n ['']\n",
+       "refused")
+END Cases8;
+
+PROCEDURE Cases9(Case: Check);
+BEGIN
+  Case("c\t=  \"\"\"\\f\\\\\\\n\\r\"\"\"\u{d}\n[a . 12] # note\nb . c = [ # c ]\n]\t#\u{e9}\n[[a.b]]\u{d}\na.\t\"a.b\"=''']\t'ab c'a''\u{6f22}'''\nc\t=  false\n[[b]]\n",
+       "{c=s\"\\u000c\\\\\\u000d\",a={12={b={c=[]}},b=[{a={\"a.b\"=s\"]\\u0009'ab c'a''\u{6f22}\"},c=false}]},b=[{}]}");
+  Case("a.c.b=[ # c ]\n]\n b.a.b = 0xcC3a78A5e4bb \u{d}\n [ ''] \u{d}\n\n\t#\u{e9}\n \nb . b . a = -0E-99\n [ b . 12]\u{d}\n a-b_C.a=1_000\t#\u{e9}\u{d}\n[ \"a.b\" ]\t#\u{e9}\n",
+       "{a={c={b=[]}},b={a={b=224551504307387},12={a-b_C={a=1000}}},\"\"={b={b={a=f8000000000000000}}},\"a.b\"={}}");
+  Case(" c=2000-12-30 11:05:14\t#\u{e9}\u{d}\n[b ]\u{d}\n c\t=  1900-05-29T00:07:42\t#\u{e9}\n['' ]\n",
+       "{c=2000-12-30T11:05:14.000000,b={c=1900-05-29T00:07:42.000000},\"\"={}}");
+  Case(" [b]\n[\"a\".c] # note\n\n [[c . a]]\n\"a\".\tc = 1.7976931348623159e308\nb = +inf\u{d}\n",
+       "{b={},a={c={}},c={a=[{a={c=f7ff0000000000000},b=f7ff0000000000000}]}}");
+  Case("[[a]]\n\n[''] \nb = [\u{d}\n\t]\nc = 1900-06-30t16:36:47.2687-00:00",
+       "{a=[{}],\"\"={b=[],c=1900-06-30T16:36:47.268700+0}}");
+  Case("[a ]\t#\u{e9}\n a.a.c\t=  -568152309253 \u{d}\nb . b = 'b c''\n",
+       "refused");
+  Case("[ b.c ] # note\n'b'.\ta=0x4387ce038Eb6\t#\u{e9}\na.\t'b'.\t\"\"\t=  { a.a\t=  20:33:50.4040942, a . b . c\t=  true }\t#\u{e9}\n[c ]\t#\u{e9}\n[a ]\t#\u{e9}\n[[b]] # note",
+       "refused");
+  Case("b\t=  -549757\nc.\ta.\tb = 00:05:45.33 # note\n\t#\u{e9}",
+       "{b=-549757,c={a={b=T00:05:45.330000}}}");
+  Case("[\\ c . \"k\u{e9}\u{1f41f}\" ]\t#\u{e9}\u{d}\n",
+       "refused");
+  Case("'=+74750919\n",
+       "refused");
+  Case("a.a.c = 0e-304\nc = true\n[a]\n''.\ta.\ta\t=  [\u{d}\n\t]\nc.\"\\\"\\n\"=false ",
+       "refused");
+  Case("[c]\t#\u{e9}\n12\t=  '\u{1f41f}\u{6f22}'\n c=-0.902009435913e06 # note\n\"a.b\" = {  }\u{d}\n[[\"\\\"\\n\" . c]]\u{d}\nb.c.b\t=  true\nc = false # note\n",
+       "{c={12=s\"\u{1f41f}\u{6f22}\",c=fc12b86f2df2ffd1e,\"a.b\"={}},\"\\\"\\u000a\"={c=[{b={c={b=true}},c=false}]}}");
+  Case("a . c\t=  { b = [true\n,{\"a.b\" = '#[\u{2028}\\\u{6f22}', a . b=23:10:50.87}\u{d}\n\t ] } # note",
+       "{a={c={b=[true,{\"a.b\"=s\"#[\\u2028\\\\\u{6f22}\",a={b=T23:10:50.870000}}]}}}");
+  Case(" [b.\tc] \n b\t=  {a.\" = \"\\u0000\\n\u{85}\" }\n",
+       "refused");
+  Case("c=5e-324 \na-b_C\t=  [ { 'c d'\t=  '''a#\t\u{2028}'aa''', a.c=false }\n]\n\"\\\"\\n\" = { }\t#\u{e9}\n [[b . a . a]] \n\"\\\"\\n\"\t=  ['''\u{d}\n\\'''\n,]\na.a = 0xA463931 # note\nb\t=  {  }\n",
+       "{c=f1,a-b_C=[{\"c d\"=s\"a#\\u0009\\u2028'aa\",a={c=false}}],\"\\\"\\u000a\"={},b={a={a=[{\"\\\"\\u000a\"=[s\"\\\\\"],a={a=172374321},b={}}]}}}");
+  Case("\u{d}\nc = true\t#\u{e9}\n",
+       "{c=true}");
+  Case(" a = 0.9_0E087\n [c]\u{d}\n[ b ] \n a.\ta\t=  []\u{d}\n 12.c = 003:55\u{d}\n[ 'b'.\t\"\\\"\\n\"] \u{d}\n a.aG4502900120\nb.a='''=''ab c'a=\u{d}\n\u{6f22}\u{2028}#'''\n",
+       "refused");
+  Case("c\t=  2024-04-28\n [ b.a.b] \u{d}\n b.\ta =0.12576e02 \n[ 12 ] # note\u{d}\n'a.b' = \"\\n\u{85}a\\u00e9\\\"\" # note\n \n b = \"\" # note\n",
+       "{c=2024-04-28,b={a={b={b={a=f402926e978d4fdf4}}}},12={\"a.b\"=s\"\\u000a\\u0085a\u{e9}\\\"\",b=s\"\"}}");
+  Case(" [a]\t#\u{e9}\n b.\t'c d'.\tc=[]\na\t=  [\u{d}\n\t]\u{d}\n [b.a.b ] # note\n c.c = 267785439_638763 # note\n [c ]\n",
+       "{a={b={\"c d\"={c=[]}},a=[]},b={a={b={c={c=267785439638763}}}},c={}}");
+  Case(" [ a]\t#\u{e9}\nc = 00:56:03.5399\u{d}\n\"\".b\t=  23:02:04.18203211397 # no\u{7f}te\n",
+       "refused");
+  Case(" bb\t=  '''\u{2028}a='a''' \u{d}\n",
+       "{bb=s\"\\u2028a='a\"}");
+  Case("c\t=  [ [\n[true ,\nfalse\n, # c ]\n0.66711518e-8\u{d}\n\t, -4\u{d}\n\t],1e400000\n,false\n], '''#''=\u{1f41f}\\='''\u{d}\n\t]\n b.\tc.\t\"\" = { }\t#\u{e9}\u{d}\n\u{0} a = [ ]\u{d}\n",
+       "refused");
+  Case("''\t=  [\n]\u{d}\nb . c = -39188161314617\n c\t=  0\n[[\"\\\"\\n\".a]]\u{d}\n\"k\u{e9}\u{1f41f}\".\ta\t=  350935409821814 \u{d}\n",
+       "{\"\"=[],b={c=-39188161314617},c=0,\"\\\"\\u000a\"={a=[{\"k\u{e9}\u{1f41f}\"={a=350935409821814}}]}}");
+  Case(" [[a-b_C.\"\\\"\\n\"]]\u{d}\na = {a = \"\\U0001F41f\u{1f41f}\\b=\\u0000'\", c.b=7}\t#\u{e9}\n[[a]] # note\n[[\"a\"]]\na = \"\\\"\\r\" # note\n c.\t'b' = -3 # note\n[ b.b ]\na={}\u{d}\n",
+       "{a-b_C={\"\\\"\\u000a\"=[{a={a=s\"\u{1f41f}\u{1f41f}\\u0008=\\u0000'\",c={b=7}}}]},a=[{},{a=s\"\\\"\\u000d\",c={b=-3}}],b={b={a={}}}}");
+  Case("a\t=  {'a.b'\t=  { a=[\"]\",\n], b\t=  false, c.c.b=0xD}, b = [ # c ]\n-4, # c ]\n2024-08-30t23:14:43-23:59\u{d}\n\t,\u{d}\n\t7,[\u{d}\n\t\"\" # c ]\n, 807712 ,\n0o5602137011315201760, '''\t''[[''' # c ]\n ] # c ]\n] }\u{d}\nc='' \nb = \"\"\u{d}\n[['c d']]\u{d}\n",
+       "{a={\"a.b\"={a=[s\"]\"],b=false,c={c={b=13}}},b=[-4,2024-08-30T23:14:43.000000+-1439,7,[s\"\",807712,103659689785754608,s\"\\u0009''[[\"]]},c=s\"\",b=s\"\",\"c d\"=[{}]}");
+  Case("[[b.b]]\nb.c\t=  '''\u{6f22}\"\u{2028}''' # note\nc\t=  +2 \n[ a] ",
+       "{b={b=[{b={c=s\"\u{6f22}\\\"\\u2028\"},c=2}]},a={}}");
+  Case("[ c.\ta] \n[ a]\t#\u{e9}",
+       "{c={a={}},a={}}");
+  Case("  # note\nb\t=  12:56:53.164442570\t#\u{e9}\u{d}\n \t#\u{e9}\n a\t=  4\n\"\" . a = {c.\tb=1900-04-30t23:53:40+05:30 }\u{d}\n[[c . b]] \n b.b=[\u{d}\n\t20035149310913\u{d}\n\t, 8005J604274171773\u{d}\n\t,\u{d}\n\t{ }\n, # c ]\n''''''\n ]\n c.a=6 # note\nF''={ c = 2023-12-29t00:02:04.359265357215+23:59}\n[[a-b_C]] # note\n",
+       "refused");
+  Case(" [[c]]\u{d}\nc=\"]\\U0001F41f#\\uD7FF\" # note\u{d}\n [a-b_C ]\n\"\"\t=  false\nc = 421679981\t#\u{e9}\n\"k\u{e9}\u{1f41f}\".\t''.\tb=\"\\\\\"\n b .\"k\u{e9}\u{1f41f}\"={ 'c d'.\tc\t=  {b=00:37:43, \"\\\"\\n\" = treue, c=\"\"\"\"\\ \t\u{d}\n  \n \\U0010FFFF\\r\\u00e9\"\"\" }, b.\tb = +0E306, a.\tb=\"\"\"\\u00e9a\\\"\u{85}\"\"\" }\n [ 'b']\n",
+       "refused");
+  Case("[[b]]\u{d}\nb = +0.406\t#\u{e9}\n",
+       "{b=[{b=f3fd9fbe76c8b4396}]}");
+  Case("\t#\u{e9}\u{d}\n [a ]\n [[b.b.a]]\n[ '' ] \n[ b.c.c]\t#\u{e9}\u{d}\na=62731 # note\nb.\tc.\tb\t=  0.4582104194349547051\t#\u{e9}\u{d}\n'b'.\ta\t=  '\u{85}'\t#\u{e9}\n \"k\u{e9}\u{1f41f}\".a\t=  \"\"\"\u{d}\n\u{6f22}\\U0010FFFF\u{2028}\u{1f41f}\\n\\r\u{1f41f}\"\"\"\n",
+       "{a={},b={b={a=[{}]},c={c={a=62731,b={c={b=f3fdd5351cb8a3673},a=s\"\\u0085\"},\"k\u{e9}\u{1f41f}\"={a=s\"\u{6f22}\u{10ffff}\\u2028\u{1f41f}\\u000a\\u000d\u{1f41f}\"}}}},\"\"={}}");
+  Case("a=00:33:34 \u{d}\nc = { }\u{d}\n12.\t12.\tc=+8\t#\u{e9}\u{d}\n'a.b' . a = true # note\n",
+       "{a=T00:33:34.000000,c={},12={12={c=8}},\"a.b\"={a=true}}");
+  Case(" c.b.a = {  }\u{d}\n a\t=  0b1001110011000001111111010110101011011111000000100010000 \nb.'a.b'=[ # c ]\n[\n+9\u{d}\n\t, # c ]\n{ c\t=  ''']\u{6f22}\n''' }\n\u{d}\n\t], # c ]\n''''aa#''', 1_000 # c ]\n\u{d}\n\t]\u{d}\n [c.\tc.\ta]\n b\t=  '''=\u{85}\u{6f22}''a='''\t#\u{e9}\n 'a.b'\t=  00:57:02.48438\t#\u{e9}\u{d}\n12=00:14:23\t#\u{e9}\u{d}\n",
+       "{c={b={a={}},c={a={b=s\"=\\u0085\u{6f22}''a=\",\"a.b\"=T00:57:02.484380,12=T00:14:23.000000}}},a=22061695265374480,b={\"a.b\"=[[9,{c=s\"]\u{6f22}\\u000a\"}],s\"'aa#\",1000]}}");
+  Case(" b.c=5e-324\u{d}\na.\tb=true\t#\u{e9}\u{d}\n[c.b.'a.b' ]\nc=-5817891 \nb.a = { }\n",
+       "{b={c=f1},a={b=true},c={b={\"a.b\"={c=-5817891,b={a={}}}}}}");
+  Case("[ b.b ] # note\n [[c.c]]\u{d}\n b\t=  \"\\f\\u0000#b c#\" \u{d}\n[\"a.b\"] # note\u{d}\nc = { 'b'=\"\\uE000\\U0001F41f\\r=\"}\n\"a\"]\n c.b.b = 1900-,11-28 23:49:04.161304+05:30 \n",
+       "refused");
+  Case("a.\tb\t=  -758321_5 \nb.\tc\t=  [ # c ]\n+1.4840420\n,\n{ b=2, b.b\t=  {  }}\u{d}\n\t,false\u{d}\n\t,\u{d}\n\t] ",
+       "refused");
+  Case("[c[c ]\t#\u{e9}\u{d}\n",
+       "refused");
+  Case("[[a . \"\\\"\\n\" . a]]\u{d}\nc.\tb.\ta\t=  [\n00:20:23,+69256655791.2486401798612599\u{d}\n\t, # c ]\n3\u{d}\n\t]\u{d}\n[=[b]]\n[[c.a]] \nc=2586834192\na-b_C=+nan \u{d}\n[[b]] # note\n",
+       "refused");
+  Case("ob ]\u{d}]\u{d}\n",
+       "refused");
+  Case("c . c=+0.62190475172745907388E+02\u{d}\n\nc . b\t=  176_832560446 # note\n a.\"a.b\"\t=  'a]\u{6f22}\"\u{e9}a\u{85}'\n b=0xc862b_8\t#\u{e9}\u{d}\n",
+       "{c={c=f404f18617d8ed262,b=176832560446},a={\"a.b\"=s\"a]\u{6f22}\\\"\u{e9}a\\u0085\"},b=13132472}");
+  Case("a = [ # c ]\n\"\"\"\\uE000\u{e9}\\ \t\u{d}\n  \n \\bb c\u{85}\\u0000\u{2028}\"\"\",\u{d}\n\t[\n] , [true,\n{ a\t=  -2198873666454, b='=b c\u{2028}\u{6f22}', 12 = \"[\\U0001F41f\\\"a\\uD7FF\u{2028}\\u007f\\f\"}\n,\u{d}\n\t6\u{d}\n\t\u{d}\n\t]\n\n]\u{d}\n",
+       "{a=[s\"\u{e000}\u{e9}\\u0008b c\\u0085\\u0000\\u2028\",[],[true,{a=-2198873666454,b=s\"=b c\\u2028\u{6f22}\",12=s\"[\u{1f41f}\\\"a\u{d7ff}\\u2028\\u007f\\u000c\"},6]]}");
+  Case(" c.\tc\t=  830684\n\"\\u0061\".a.c=2023-08-06 07:36:38\nb . b=-0.7\u{d}\n b . \"a.b\" = 0xA9ddC2\u{d}\n",
+       "{c={c=830684},a={a={c=2023-08-06T07:36:38.000000}},b={b=fbfe6666666666666,\"a.b\"=11132354}}");
+  Case("a.c.b = 2e+306 \nb=[\u{d}\n\t]\na\t=  { }\nb = 0x8aEAFD8C993Bc_a\n[ a] \n[[c.12]]",
+       "refused");
+  Case("\nb.\tc = { b=29=299, \"\\\"\\n\"\t=  77810752}\n[[a]]\u{d}\nb.'b'\t=  +7\n[[a . a-b_C . a]] # note\u{d}\n",
+       "refused");
+  Case(" [b ]\u{d}\n[c ]\n [ a]\n [[\"\"]] # note\u{d}\nc\t=  1900-11-30 01:22:16\n [\"\" .= b ]\t#\u{e9}\n",
+       "refused");
+  Case(" [b.c]\u{d}\n[b.a]\t#\u{e9}\n 12.\tc=0001-12-29 # note\u{d}\n[[\"\\\"\\n\"]] \n \"\" . a . \"\\\"\\n\"={}\n[[c . b]=]\u{d}\n",
+       "refused");
+  Case("c.\t'a.b'\t=  { [ }\u{d}\n[[b.b]]\t#\u{e9}\n",
+       "refused");
+  Case("[[\"\\\"\\n\"]]\u{d}\n \u{d}\nc.b\t=  2 # note\n[ b]\nb\t=  true\n # note\n[ \"a.b\"]\u{d}\n",
+       "{\"\\\"\\u000a\"=[{c={b=2}}],b={b=true},\"a.b\"={}}");
+  Case(" a = +4 # note\n[ b]\t#\u{e9}\nc\t=  0b011100000011010\n1111011010011011101111 \u{d}\n 'b' . a\t=  [ # c ]\n]\n",
+       "refused");
+  Case("'a.b'={b=9999-05-28 00:36:08.4-07:00, a-b_C.c = '''\u{6f22}b ca\u{d}\n[\u{e9}\u{2028}\"\u{d}\n#'''}\n",
+       "{\"a.b\"={b=9999-05-28T00:36:08.400000+-420,a-b_C={c=s\"\u{6f22}b ca\\u000a[\u{e9}\\u2028\\\"\\u000a#\"}}}")
+END Cases9;
+
+PROCEDURE Cases10(Case: Check);
+BEGIN
+  Case(" [[a.b.'a.b']Y\u{d}\nb.a\t=  true\n [c.b.a ] \n a-b_C.b.a=23:12:45\n[ b.\ta.\tb ]\n b\t=  0o2043645562725123\t#\u{e9}\n",
+       "refused");
+  Case("\n[ a.b] \nc . b\t=  { } \na.\ta = true #!note\n c.a.c = -nan # note\n[[a.c.a]]\u{d}\nc.\tb\t=  ']\u{6f22}\u{85}\t\"\u{1f41f}' # note\nb.b.b = 1.7976931348623157e308\u{d}\n a.''=-419 \n",
+       "{a={b={c={b={},a={c=nan}},a={a=true}},c={a=[{c={b=s\"]\u{6f22}\\u0085\\u0009\\\"\u{1f41f}\"},b={b={b=f7fefffffffffffff}},a={\"\"=-419}}]}}}");
+  Case("b\t=  c ]\ntrue # c ]\n,\u{d}\n\ttrue\u{d}\n\t ]\n\"\\u0061\"\t=  {c . b . \"a.b\"\t=  {c\t=  3892-10-22 17:53:50, a\t=  { a.\ta.\ta=2.4703282292062328e-324, c = 5e-324} } } # note\n[[c]] \n[['c d']] \u{d}\n \u{d}\na\t=  '\u{1f41f}\u{85}\u{1f41f}'\t#\u{e9}\u{d}\n # note\n\nb\t=  -3 # note\n",
+       "refused");
+  Case("'' = true # note\n[c ]",
+       "{\"\"=true,c={}}");
+  Case(" [[a]] # note\nc='''=\u{1f41f}#''\u{85}a'''\n a . b . a=-nan\t#\u{e9}\na . ''=0o14265700634026002\t#\u{e9}\u{d}\n[c.b.a ]\t#\u{e9}",
+       "{a=[{c=s\"=\u{1f41f}#''\\u0085a\",a={b={a=nan},\"\"=434710927911938}}],c={b={a={}}}}");
+  Case("b.c=2023-01-20 23:15:59.07658237941-00:00 \nc=[\u{d}\n\t[ '' ] # c ]\n,{ a.\"a.b\".b\t=  { b = 0xcF97Dd, c = false, \"a\" = 00:37:41.81145 }, b={c.c=\"[]'\\r\t\\n\t\" }, c . a\t=  [ true,]} ,{ }\u{d}\n\t, ] # note\n[[c.a]] \n[[\"k\u{e9}\u{1f41f}\".c]] \n[ c.a] # note\n'c d' . 12\t=  [\n\"\\f\\f\\U0010FFFF\u{e9}\\\\\"\n, # c ]\ntrue\u{d}\n\t\n] # note",
+       "refused");
+  Case("b.b\t=  +75295.287101543149460746\n [ a.a]\u{d}\n[ c ]\u{d}\na.b=319604542\u{d}\nb.\"a\".a = 6 # note\nc\t=  true\u{d}\n",
+       "{b={b=f40f261f497f7c9a7},a={a={}},c={a={b=319604542},b={a={a=6}},c=true}}");
+  Case("'' = \"]\\uE-\\uE00E000\\uD7FF\\uE000\\n\\n\"\u{d}\n",
+       "refused");
+  Case("b.b.a\t=  '\\\u{2028}'\n12.b.b=\"\" \n[[c]]\n # note\n\"\\\"\\n\".\tb = 0b010100\n[[c]]",
+       "{b={b={a=s\"\\\\\\u2028\"}},12={b={b=s\"\"}},c=[{\"\\\"\\u000a\"={b=20}},{}]}");
+  Case("[[b]]\n[[a]] \na = 23:22:27 \n[c] \na\t=  inf",
+       "{b=[{}],a=[{a=T23:22:27.000000}],c={a=f7ff0000000000000}}");
+  Case("b.\"k\u{e9}\u{1f41f}\".a-b_C=2024-05-28\n[[c.\tc]] \n[ \"k\u{e9}\u{1f41f}\".c.b]",
+       "{b={\"k\u{e9}\u{1f41f}\"={a-b_C=2024-05-28}},c={c=[{}]},\"k\u{e9}\u{1f41f}\"={c={b={}}}}");
+  Case("\"a\".b\t=  -70747416036478894603.622572588691 # note\n\nb = true\n [[c]] # note\nc.'a.b' = [true, # c ]\n-451\n,] # note\n",
+       "{a={b=fc40eae8a8064f8ca},b=true,c=[{c={\"a.b\"=[true,-451]}}]}");
+  Case(" \na\t=  false ",
+       "{a=false}");
+  Case("\"\\\"\"\\\"\\n\"\t=  \"\"\"\\U0001F41f\"\"\"\n[ a]\n 'c d' = ''''''\n c . b\t=  '\"\u{85}='\t#\u{e9}\u{d}\n",
+       "refused");
+  Case("c.\"\\\"\\n\".c\t=  [{ \"\\\"\\n\" = 7498659757485063 } # c ]\n,\u{d}\n\t\"\t\",+6010\n,\n]\n[ b]\t#\u{e9}\nb.c=+0.14787374738913\n\"0061\"\t=  {c = '''''\"\u{85}\u{85}''', a.a.'c d'\t=  \"\u{1f41f}b c\\rb c\\u0000\\t\\n#\",#\", b\t=  { b.b.a\t=  false, a.b=-nan }}\t#\u{e9}\n",
+       "refused");
+  Case("\n \n[ c]\n\"a\" . c . c=1900-05-29 00:24:45.94331+00:00\nb.\ta = {c = [\n1900-08-29t00:13:02.537574435280 ,\n{  } # c ]\n, # c ]\n[\u{d}\n\t23:58:06.5 # c ]\n,\u{d}\n\t'\u{2028}\u{1f41f}[\u{1f41f}[\t\"\u{e9}' # c ]\n,\u{d}\n\t],\"\"\u{d}\n\t # c ]\n]} \n[b ] ",
+       "{c={a={c={c=1900-05-29T00:24:45.943310+0}},b={a={c=[1900-08-29T00:13:02.537574,{},[T23:58:06.500000,s\"\\u2028\u{1f41f}[\u{1f41f}[\\u0009\\\"\u{e9}\"],s\"\"]}}},b={}}");
+  Case(" \"a\"=23:56:12\n b.b=77410871_6\u{d}\n \"\\\"\\n\".b=23?07\u{d}\n",
+       "refused");
+  Case(" c\t=  \"\\t\\u00e9\\n]\u{6f22}\u{6f22}\u{1f41f}\" \n[b]\u{d}\nc = +2534219649238046\n a=0o6513\n[ b . 'b'# note\u{d}\n[[\"a.b\".c]] \na=[\u{d}\n\t2589-05-28T00:12:55Z,[\u{d}\n\t] , # c ]\n[ # c ]\n2120826911077814 ,] \u{d}\n\t]\nc.c = [\n{ b.\tb.\tc\t=  false, \"\"\t=  [ # c ]\n+3, 1.7976931348623157e308\n ]} # c ]\n ] # note\n b = 2023-02-28\u{d}\n",
+       "refused");
+  Case(" c = ['''[''=[\u{1f41f}''', # c ]\n9999-04-28 # c ]\n\u{d}\n\t]\u{d}\n",
+       "{c=[s\"[''=[\u{1f41f}\",9999-04-28]}");
+  Case("[c.c ]\u{d}\n[ \"\\u0061\".\tc.\t'a.b' ] \n 'b' . b . ''={'b'.b.12 = \"ab c\", a-b_C.a\t=  '\t]', b.'c d'={ c . a . a = '''b c'a#\"]''', a.\"a\" = ''']\u{1f41f}\u{6f22}]\\\u{1f41f}=\u{1f41f}b c''', \"\\\"\\n\"\t=  true}}\u{d}\na.a = 0.333329331380635889e+,305\n [a] # note\u{d}\na\t=  -0.42\n",
+       "refused");
+  Case("b = '''\u{85}\u{85}'''\n[[c]]\n[ c.\t'' ]\t#\u{e9}\u{d}\na = +0.0424397254747 # note\n[ 'a.b' . a . a]\t#\u{e9}\n [[a]]\t#\u{e9}\nb.b.c = [\n2023-01-15t15:02:06z # c ]\n]\u{d}\n\"k\u{e9}\u{1f41f}\" = false # note  0o13 \n",
+       "{b=s\"\\u0085\\u0085\",c=[{\"\"={a=f3fa5baa8e1ee1ba2}}],\"a.b\"={a={a={}}},a=[{b={b={c=[2023-01-15T15:02:06.000000+0]}},\"k\u{e9}\u{1f41f}\"=false}]}");
+  Case(" c = false\ne\n",
+       "refused");
+  Case(" [ \"k\u{e9}\u{1f41f}\".\"a\"]\t#\u{e9}\nc=53_3359\n[c.\ta ] # note\u{d}\n c\t=  ['[]\\\\\\' # c ]\n,\n\"\"\"'\u{2028}\u{e9}'\"a\u{1f41f}b c\"\"\"\"\" # c ]\n]\n[a ] # note\u{d}\n a = [\"\\U0001F41f\\f\u{1f41f}\u{85}]'\\uE000\" # c ]\n,\n9223372036854775807 # c ]\n]\n c=0o57\n [ a.\tb.\tb]\u{d}\n[[\"\\\"\\n\".a]] \n",
+       "{\"k\u{e9}\u{1f41f}\"={a={c=533359}},c={a={c=[s\"[]\\\\\\\\\\\\\",s\"'\\u2028\u{e9}'\\\"a\u{1f41f}b c\\\"\\\"\"]}},a={a=[s\"\u{1f41f}\\u000c\u{1f41f}\\u0085]'\u{e000}\",9223372036854775807],c=47,b={b={}}},\"\\\"\\u000a\"={a=[{}]}}");
+  Case("[ a . a . \"a.b\" ]\n[b.\tb]  35514036397162560\u{d}\n [\"a\" ] \n a . c = 0xBf5Be_Bf5309bFf3\u{d}\n",
+       "refused");
+  Case("[a.c]\n a\t=  [\n[+4 , \"\"\"'\"\"\"\u{d}\n\t, ''']'a\u{2028}\u{e9}#''' # c ]\n # c ]\n] # c ]\n,\"\\uE000\u{1f41f}\u{1f41f}\u{e9}\" \u{d}\n\t] \n] \nb.c.''\t=  \"\\U0001F41f\\u007f\u{1f41f}\u{e9}\u{1f41f}[\" # note\u{d}\n c=false\t#\u{e9}\n \"\\\"\\n\".b = {a=86536.3273 }\n [b]\u{d}\n",
+       "refused");
+  Case("[ b.c ] \n[[b . 'a.b' . \"k\u{e9}\u{1f41f}\"]]\nc = [\u{d}\n\t] # note\n [ \"a\".\tc ]\na = \"\"\"\\U0010FFFF[\"\"\" \u{d}\n[['a.b'.c]]\nb . a = \"\\uD7FF'\\u0000b c#b c'\\\\\"\n",
+       "{b={c={},\"a.b\"={\"k\u{e9}\u{1f41f}\"=[{c=[]}]}},a={c={a=s\"\u{10ffff}[\"}},\"a.b\"={c=[{b={a=s\"\u{d7ff}'\\u0000b c#b c'\\\\\"}}]}}");
+  Case("[[c]]\t#\u{e9}\na\t=  {'b'.\"\\\"\\n\" = +866.0, b = { b.\tc = false, c=+912823763, a-b_C.a.a=+0.62500_041312e+304 }} ",
+       "refused");
+  Case("b.\ta=[ # c ]\n\"\u{85}\\u007f\\f\u{2028}#\\r\\U0001F41f\\u00e9\", 00:45:51 # c ]\n, []\n,1900-11-30T23:46:25.5984997079z # c ]\n]\t#\u{e9}\n [ b.\tc]\n[[\"\"]]\u{d}\na\t=  false\u{d}\na-b_C . c . c=662915864241412\u{d}\nb . a . a\t=  3570-02-28t06:14:50.0457685198\u{d}\n[ \"a\"]\na.'' = +0.32909418_1,4872E+301\u{d}\n",
+       "refused");
+  Case("b.\"k\u{e9}\u{1f41f}\"\t=  2000-09-31t00:34:55\t#\u{e9}\n[b ] # note",
+       "refused");
+  Case("'b' . b = '''=\u{2028}=\t\n\t''' \n [[a.c]]\u{d}\na.\ta = 00:11:09\t#\u{e9}\n\u{d}\na.'a.b'\t=  {a={ a=+3730631619768976806.316448106231295325, c\t=  [1_000\u{d}\n\t, 1\n,5e-324 # c ]\n,\n+0.377\u{d}\n\t, # c ]\n] }, 'c d' . a = \"\"\"\"\"]]\"\"\", a-b_C='''\u{d}\n\u{e9}\\b c\u{2028}''' }\t#\u{e9}\nb.b = { b . b . 12\t=  0.1, b.12=\"\"\"]\\U0001F41f\"\"\" } \nb.\tc\t=  [\u{d}\n\t{'c d'.\tc.\tb = 23:07:42, b = \"[\\u00e9\\u007f\\\"\\U0001F41f\\u0000\"},]\t#\u{e9}\n[b . c . c]\u{d}\n",
+       "{b={b=s\"=\\u2028=\\u0009\\u000a\\u0009\",c={c={}}},a={c=[{a={a=T00:11:09.000000,\"a.b\"={a={a=f43c9e2eed8a215c3,c=[1000,1,f1,f3fd820c49ba5e354]},\"c d\"={a=s\"\\\"\\\"]]\"},a-b_C=s\"\u{e9}\\\\b c\\u2028\"}},b={b={b={b={12=f3fb999999999999a},12=s\"]\u{1f41f}\"}},c=[{\"c d\"={c={b=T23:07:42.000000}},b=s\"[\u{e9}\\u007f\\\"\u{1f41f}\\u0000\"}]}}]}}");
+  Case(" c=true \n[[a.\tc.\ta]]\na-b_C . c . c\t=  -6455202672\u{d}\n b\t= \u{0}9\u{d}\n 'a.b'='''\u{85}b c#\u{1f41f}\\b c\t\n'''\nc.'' = \"\"\"\u{e9}\u{6f22}\"\\uD7FF\\n\\ \t\u{d}\n  \n \"\"\"\n",
+       "refused");
+  Case("[ c.\t'b'.\t'']\nb = -1 # note\na = { c\t=  { a.a.c = 2000-09-29 }, a=[{a . b . b = 0b0010001100000110001011010111000001101111100110010011, c . b = true, b = \"\u{1f41f}\\f]]\\u007f=\"}\u{d}\n\t, nan, # c ]\n0b100010110100101001110_1 # c ]\n # c ]\n] }\n[[b]] # note",
+       "{c={b={\"\"={b=-1,a={c={a={a={c=2000-09-29}}},a=[{a={b={b=616151025908115}},c={b=true},b=s\"\u{1f41f}\\u000c]]\\u007f=\"},nan,2282141]}}}},b=[{}]}");
+  Case("c.\ta\t=  [2024-07-16,\ntrue\u{d}\n\t # c ]\n] # note\n\"k\u{e9}\u{1f41f}\" = {\"a\"={ a.\ta=9}, b.c='''\u{d}\n'''}\t#\u{e9}\nc = false\nb.c = false",
+       "refused");
+  Case(" b.\ta\t=  00:24:27.57794\u{d}\n",
+       "{b={a=T00:24:27.577940}}");
+  Case(" \u{d}\n",
+       "{}");
+  Case("b.\tb\t=  0o30327613164 \n[ b.c]\n [ c.c.12 ] \n a\t=  \"\\u007f\\\"\" \nc . 'a.b' = '''\u{2028}b c\"\\'a'a='''\n[ b . a]\u{d}\n [ \"\" ]\t#\u{e9}\n b.\ta.\tc=[+205326314999928436 # c ]\n\n]\n",
+       "{b={b=3277788788,c={},a={}},c={c={12={a=s\"\\u007f\\\"\",c={\"a.b\"=s\"\\u2028b c\\\"\\\\'a'a=\"}}}},\"\"={b={a={c=[205326314999928436]}}}}");
+  Case("c.\tc = 11:02:04\n [ \"\\u0061\" ]\u{d}\na.\tc = ''']\u{6f22}'\u{85}\u{2028}\u{85}\"'''\u{d}\n[['b']]\n b=\"\t\\\"\u{6f22}\u{2028}\\n\\n\"\u{d}\na='''b c\u{2028}''b c\u{6f22}\u{85}\t=b c''' \n \"\u{5e9}\u{1f41f}\" . b = 0o677660\n",
+       "{c={c=T11:02:04.000000},a={a={c=s\"]\u{6f22}'\\u0085\\u2028\\u0085\\\"\"}},b=[{b=s\"\\u0009\\\"\u{6f22}\\u2028\\u000a\\u000a\",a=s\"b c\\u2028''b c\u{6f22}\\u0085\\u0009=b c\",\"\u{5e9}\u{1f41f}\"={b=229296}}]}");
+  Case("[ c] \n12.\ta\t=  9999-09-31 08:39:45 \nb=true # note\na = 5\n[[b.a]]\t#\u{e9}",
+       "refused");
+  Case("a = +913808.1140e-49 # note\u{d}\na-b_C.\tc.\tc\t=  0b101010000011100011110001101011110101101100011020011100101100100\u{d}\nb = 3224-12-29\t#\u{e9}\u{d}\n c=2024-01-29t-29t23:31:26-00:00\n \t#\u{e9}\u{d}\n",
+       "refused");
+  Case("[c]\t#\u{e9}\nb.c.a=false \n a.a\t=  -0.0\n 12\t=  +156484.621065651930\u{d}\n c.a = 0o7_4244076236\n c.b.c=tc=true # note\n",
+       "refused");
+  Case("\"k\u{e9}\u{1f41f}\" = +0.98703256223551457e-094\n[['a.b']]\nb\t=  \"\"\"\u{85}\"#\n\"\"\"\nc=\"\"\n[[b]] # note",
+       "{\"k\u{e9}\u{1f41f}\"=f2c6a5a86265336df,\"a.b\"=[{b=s\"\\u0085\\\"#\\u000a\",c=s\"\"}],b=[{}]}");
+  Case("a.b\t=  -2.3\t#\u{e9}",
+       "{a={b=fc002666666666666}}");
+  Case("c.a = 2024-10-30\t#\u{e9}\n[b.\tb]\n[ \"\".a]\n[[c.c.b]]\nc = [\n] # note",
+       "{c={a=2024-10-30,c={b=[{c=[]}]}},b={b={}},\"\"={a={}}}");
+  Case("c = true\nc = false\n[ c ]\t#\u{e9}\na\t=  ']\u{e9}'\t#\u{e9}\nb.\"\"=0o73574104_125721654 ",
+       "refused");
+  Case("a . 'b'={\"\\\"\\n\" . c = false, c . b = { a=2000-01-30 01:31:39-23:59, c = [true\u{d}\n\t,false , 9,] }, a = { }}\t#\u{e9}\n[b.c.b] \n",
+       "{a={b={\"\\\"\\u000a\"={c=false},c={b={a=2000-01-30T01:31:39.000000+-1439,c=[true,false,9]}},a={}}},b={c={b={}}}}");
+  Case(" a\t=  \"\"\u{d}\n  \u{d}\n[c.a] \u{d}\n \n [ b.\ta ]\nc = -0.748281458366e+8\u{d}\nb = '' \n",
+       "{a=s\"\",c={a={}},b={a={c=fc191d725c758adac,b=s\"\"}}}");
+  Case("c . \"a.b\"\t=  -97977545684924266\nb=0b10101110111111111110110\n[[c]]\t#\u{e9}",
+       "refused");
+  Case(" [c.\t\"a.b\".\tb ] # note\u{d}\n",
+       "{c={\"a.b\"={b={}}}}");
+  Case(" a.\ta\t=  false\nc\t=  -732_26 \n\"a\" . b . \"\\u0061\"=161103449903676364702.37682E+305 \nb.a\t=  [\u{d}\n\t'\u{2028}a\u{6f22}\u{6f22}\u{85}' ,\u{d}\n\t[{} # c ]\n, # c ]\n{} # c e]\n,1e-999, [ # c ]\n] ],0e99999999999999999999\n # c ]\n] # note\n b.c\t=  ''''''\u{d}\n",
+       "{a={a=false,b={a=f7ff0000000000000}},c=-73226,b={a=[s\"\\u2028a\u{6f22}\u{6f22}\\u0085\",[{},{},f0,[]],f0],c=s\"\"}}");
+  Case("[ \"a\" ] \nb == false \u{d}\n",
+       "refused")
+END Cases10;
+
+PROCEDURE Cases11(Case: Check);
+BEGIN
+  Case(" b.'a.b'\t=  {c.\tc.\tc\t=  {  }, b.b=[\"\"\"\u{1f41f}\\f\\f\u{6f22}'a\"\"\"\n,'\"#'\n], \"a\"=-65066019927662.94979 }\n\u{d}\n [[\"a\".\tc.\tc]] \n[ a . a . b ]\t#\u{e9}\nb.b\t=  true\n[a]\u{d}\n \n [\"\" . \"a.b\" ]\n c.\tc=false\n[12] \u{d}\n",
+       "{b={\"a.b\"={c={c={c={}}},b={b=[s\"\u{1f41f}\\u000c\\u000c\u{6f22}'a\",s\"\\\"#\"]},a=fc2cd96ae809b377a}},a={c={c=[{}]},a={b={b={b=true}}}},\"\"={\"a.b\"={c={c=false}}},12={}}");
+  Case("a\t=  [2024-03-29 20:45:17 # c ]\n,{b.c=true, a . c = -0.7610069545583212},[\u{d}\n\t-7.954090300235933E302 # c ]\n, {  }\u{d}\n\t\n] ,[]  ]",
+       "{a=[2024-03-29T20:45:17.000000,{b={c=true},a={c=fbfe85a2b41bb68d7}},[ffed28ee36cf1ef86,{}],[]]}");
+  Case("c=24156560765178 \n[12 . c . a ]\t#\u{e9}\n a.\tb = \"b c\\f\" # note\n[ a . b . b ] # note\n a.a = { }\nb.c = inf\na . '' . b=9\n\n",
+       "{c=24156560765178,12={c={a={a={b=s\"b c\\u000c\"}}}},a={b={b={a={a={},\"\"={b=9}},b={c=f7ff0000000000000}}}}}");
+  Case("\t#\u{e9}\n c.\tb=11918597041758825\n # note\nb\t=  \"#\\\"\\\"\\u007f\"\t#\u{e9}\nc.a\t=  -7 # note\na\t=  \"b c\\f\\U0001F41f\u{e9}\\uD7FF\"\n",
+       "{c={b=11918597041758825,a=-7},b=s\"#\\\"\\\"\\u007f\",a=s\"b c\\u000c\u{1f41f}\u{e9}\u{d7ff}\"}");
+  Case("12.c.c=[false\u{d}\n\t\n] # note\n['b' ] # note\n[[c]]",
+       "{12={c={c=[false]}},b={},c=[{}]}");
+  Case("a\t=  {  } # note\n b\t=  false\n",
+       "{a={},b=false}");
+  Case("[\"k\u{e9}\u{1f41f}\"]\na = +8 # note\nb\t=  '''\u{85}b c''' # note\n'a.b'\t=  1900-02-28\t#\u{e9}",
+       "{\"k\u{e9}\u{1f41f}\"={a=8,b=s\"\\u0085b c\",\"a.b\"=1900-02-28}}");
+  Case(" [c ]\t#\u{e9}\n\t#\u{e9}\nb=-91610372\n [ a.b.a]\u{d}\n [[\"\"]]\u{d}\n'c d'.\"k\u{e9}\u{1f41f}\".b\t=  false\u{d}\n 'a.b'}2000-04-29t13:45:500Z # note\n [['']]\t#\u{e9}\n",
+       "refused");
+  Case(" [b]\n[ c ]\nc=[[-7.462439919616926108 , 1900-12-27t23:53:02Z\u{d}\n\t,9347-03-28 06:24:48\n ],\n[-0.0,true,]\n, ]\u{d}\n",
+       "{b={},c={c=[[fc01dd989d9ac7a70,1900-12-27T23:53:02.000000+0,9347-03-28T06:24:48.000000],[f8000000000000000,true]]}}");
+  Case("c.c=0o44773403173203334\u{d}\n",
+       "{c={c=1301512964605660}}");
+  Case("b.\ta\t=  false\t#\u{e9}\n \"a.b\"={ 'c d'='=', a.\ta  \"\"\"b c\tb c\\t=\\U0001F41f\"a\"\"=\u{1f41f}\"\"\"}\t#\u{e9}\u{d}\n \n[ a ] \na.\"k\u{e9}\u{1f41f}\".c=[\ntrue\n,\n\"\"\"\\\\\\uE000a\u{1f41f}\"\"\" ,'\t\\'\n]\n[[\"\\u0061\".b]]\nc.b.\"a.b\" = '\u{6f22}=[\u{e9}=\u{85}\u{1f41f}\\'\n\"a\" . a . a=2024-07-22\u{d}\n[[12 . \"\\u0061\" . \"k\u{e9}\u{1f41f}\"]]\t#\u{e9}\n",
+       "refused");
+  Case("''.a\t=  \"\"\"\u{1f41f}\n\\\\\\\\\u{1f41f}\\\\\u{2028}\"\"\" \n[ b]",
+       "{\"\"={a=s\"\u{1f41f}\\u000a\\\\\\\\\u{1f41f}\\\\\\u2028\"},b={}}");
+  Case(" c.\ta=[\u{d}\n\t]\t#\u{e9}\n b . \"\\u0061\" = 0b0100111100111011010111111010111011001011001\nc.b.b\t=  +0.17\t#\u{e9}\u{d}\n",
+       "{c={a=[],b={b=f3fc5c28f5c28f5c3}},b={a=2722388342361}}");
+  Case(" [ c ]\u{d}\n[c * b ] \u{d}\n [a . c] \n [ b ]\n",
+       "refused");
+  Case("[[c.a]]\n \"k\u{e9}\u{1f41f}\".b = 2024-04-15 01:27:06.992109659994+00:00 \n[[b.\tb]]\na.b.\"\"=[ \"\"\"[\"\"\" # c ]\n,\n'''\u{e9}''',+7,\n'''\u{1f41f}\n#=\n\n''',]\u{d}\n\u{d}\n a-b_C.a\t=  {  }\n[a.c ]\t#\u{e9}\n[ c ] \u{d}\n \t#\u{e9}\n",
+       "{c={a=[{\"k\u{e9}\u{1f41f}\"={b=2024-04-15T01:27:06.992109+0}}]},b={b=[{a={b={\"\"=[s\"[\",s\"\u{e9}\",7,s\"\u{1f41f}\\u000a#=\\u000a\\u000a\"]}},a-b_C={a={}}}]},a={c={}}}");
+  Case("[ a]\na.\t'c d'=-nan\na . '' = \"\"\"]\"\"\" \n[ a.b ]\n''.a\t=  9",
+       "{a={a={\"c d\"=nan,\"\"=s\"]\"},b={\"\"={a=9}}}}");
+  Case("b.\t'b'\t=  true\n[ a.\t\"\\\"\\n\" ]",
+       "{b={b=true},a={\"\\\"\\u000a\"={}}}");
+  Case("[ c ] \u{7f}# note\u{d}\n",
+       "refused");
+  Case("a='b c]\t\\' # note",
+       "{a=s\"b c]\\u0009\\\\\"}");
+  Case("[[b]]\nc=-318978966945 \u{d}\n [[c]]\u{d}\n\"\\u0061\"=[\n] \u{d}\nc=0.0787086175714291e+043\nb={a\t=  -2 }\t#\u{e9}\n[\"a\" . b . a ]\n\u{d}\n [ '' . b . b]\u{d}\n",
+       "{b=[{c=-318978966945}],c=[{a=[],c=f48a21213a6ec9d70,b={a=-2}}],a={b={a={}}},\"\"={b={b={}}}}");
+  Case("a = {} # note\n\t#\u{e9}\n [ \"\\\"\\n\"]\u{d}\n b.\"a\"\t=  {a-b_C={ } } \n",
+       "{a={},\"\\\"\\u000a\"={b={a={a-b_C={}}}}}");
+  Case("c.a.a\t=  { c\t=  \"\u{6f22}\", b . c = +4737046457182173_7.90479409377230944, b\t=  {\"a.b\"={b.\ta-b_C = -0.849266940569764, ''=\"\u{e9}\\t\\r\\U0001F41f\", b=\"\"\"\"\"\"}, c\t=  0.305346200578014} }\t#\u{e9}\nc . c . \"k\u{e9}\u{1f41f}\" = [\n{c = [false ,\n0b01001010001100011100010001100010_11\n,\u{d}\n\t''''\n'''\u{d}\n\t] }\n, # c ]\n'''b c=\u{1f41f}\n\"\u{85}''',\n[], ]\n[[\"a\"]] \na.\tb\t=  '\u{e9}\u{6f22}b c\\\"' \nc=+5 \n",
+       "refused");
+  Case("[[b]] \na . a . a=true\u{d}\n[ c ] \n[[b.\"a.b\".a]]\u{d}\n [[\"\\\"\\n\".\tc.\ta]]\n[ a . a] # note\u{d}\n",
+       "{b=[{a={a={a=true}},\"a.b\"={a=[{}]}}],c={},\"\\\"\\u000a\"={c={a=[{}]}},a={a={}}}");
+  Case("c . a . \"k\u{e9}\u{1f41f}\"=']\u{1f41f}\u{e9}=['\t#\u{e9}\n [b.\t12] # note\u{d}\n['a.b'.b.b ]\t#\u{e9}\u{d}\na\t=  +nan \n \n''.a.''\t=  4\u{d}\n",
+       "{c={a={\"k\u{e9}\u{1f41f}\"=s\"]\u{1f41f}\u{e9}=[\"}},b={12={}},\"a.b\"={b={b={a=nan,\"\"={a={\"\"=4}}}}}}");
+  Case("b.b = +60797185042162250.0528 # note\n[[12 . b . a]]\t#\u{e9}",
+       "{b={b=f436affd6f7390449},12={b={a=[{}]}}}");
+  Case("'b'.\tc.\ta = 2\nc\t=  728512754\na = \"'=\t\\U0010FFFF\u{1f41f}\\\\\\\"\"",
+       "{b={c={a=2}},c=728512754,a=s\"'=\\u0009\u{10ffff}\u{1f41f}\\\\\\\"\"}");
+  Case("c = \"\u{1f41f}\\uD7FF\" \n[[c.\ta.\tb]]\n[b . a]",
+       "refused");
+  Case("b\t=  \"a\\u007f\"\na.a={ }",
+       "{b=s\"a\\u007f\",a={a={}}}")
+END Cases11;
+
+PROCEDURE All*(Case: Check);
+BEGIN
+  Cases0(Case); Cases1(Case); Cases2(Case); Cases3(Case); Cases4(Case); Cases5(Case); Cases6(Case); Cases7(Case); Cases8(Case); Cases9(Case); Cases10(Case); Cases11(Case)
+END All;
+END Cases.

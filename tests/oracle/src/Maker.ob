@@ -1,0 +1,220 @@
+MODULE Maker;
+(* Documents to compare two readers of TOML with, made from a seed. Few names are
+   used, so that definitions often meet. Some documents are valid, some have
+   lines that may clash, and most were damaged after they were made. *)
+IMPORT Random, Text, Managed := Bytes.Managed, Reference;
+
+TYPE
+  Maker* = RECORD r: Random.State END;
+
+PROCEDURE Start*(VAR m: Maker; seed: INTEGER);
+BEGIN Random.Seed(m.r, seed)
+END Start;
+
+PROCEDURE Below(VAR m: Maker; n: INTEGER): INTEGER;
+RETURN (Random.Next(m.r) DIV 1024) MOD n
+END Below;
+
+PROCEDURE Chance(VAR m: Maker; percent: INTEGER): BOOLEAN;
+RETURN Below(m, 100) < percent
+END Chance;
+
+(* One of the texts between the bars. *)
+PROCEDURE Pick(VAR m: Maker; list: STRING): STRING;
+VAR i, n: INTEGER; s: STRING;
+BEGIN
+  n := 1; FOR i := 0 TO LEN(list) - 1 DO INC(n, ORD(list[i] = "|")) END;
+  n := Below(m, n);
+  FOR i := 0 TO LEN(list) - 1 DO IF list[i] = "|" THEN DEC(n) ELSIF n = 0 THEN s := s + STR(list[i]) END END
+RETURN s
+END Pick;
+
+(* 0 to most of them, one after the other. *)
+PROCEDURE Several(VAR m: Maker; list: STRING; most: INTEGER): STRING;
+VAR s: STRING; i, count: INTEGER;
+BEGIN count := Below(m, most + 1); FOR i := 1 TO count DO s := s + Pick(m, list) END
+RETURN s
+END Several;
+
+PROCEDURE Key(VAR m: Maker): STRING;
+VAR s: STRING;
+BEGIN
+  IF Chance(m, 80) THEN s := Pick(m, "a|b|c")
+  ELSE s := Pick(m, "\"a\"|'b'|\"a.b\"|'a.b'|\"\"|''|a-b_C|12|\"\\u0061\"|\"k\u{e9}\u{1f41f}\"|'c d'|\"\\\"\\n\"") END
+RETURN s
+END Key;
+
+PROCEDURE Dotted(VAR m: Maker): STRING;
+VAR s, dot: STRING; i, count: INTEGER;
+BEGIN
+  s := Key(m); dot := Pick(m, ".|.| . |.\t");
+  count := LEN(Pick(m, "||||x|xx")); FOR i := 1 TO count DO s := s + dot + Key(m) END
+RETURN s
+END Dotted;
+
+PROCEDURE Digits(VAR m: Maker; most: INTEGER; set: STRING): STRING;
+VAR s: STRING; i, n, gap: INTEGER;
+BEGIN
+  n := 1 + Below(m, most); gap := 0; IF Chance(m, 20) THEN gap := Below(m, n) END;
+  FOR i := 0 TO n - 1 DO IF (i > 0) & (i = gap) THEN s := s + "_" END; s := s + STR(set[Below(m, LEN(set))]) END
+RETURN s
+END Digits;
+
+PROCEDURE Decimal(VAR m: Maker; most: INTEGER): STRING;
+RETURN Digits(m, most, "0123456789")
+END Decimal;
+
+PROCEDURE Integer(VAR m: Maker): STRING;
+VAR s: STRING;
+BEGIN
+  CASE Below(m, 10) OF
+    0: s := "0x" + Digits(m, 16, "0123456789abcdefABCDEF")
+  | 1: s := "0o" + Digits(m, 21, "01234567")
+  | 2: s := "0b" + Digits(m, 63, "01")
+  | 3: s := Pick(m, "0|+0|-0|9223372036854775807|-9223372036854775808|9223372036854775808|-9223372036854775809|0x7fffffffffffffff|0x8000000000000000|0xffffffffffffffff|0o777777777777777777777|0o1000000000000000000000|1_000")
+  ELSE s := Pick(m, "||+|-") + Pick(m, "1|2|3|4|5|6|7|8|9"); IF Chance(m, 50) THEN s := s + Decimal(m, 17) END END
+RETURN s
+END Integer;
+
+PROCEDURE Float(VAR m: Maker): STRING;
+VAR s: STRING; exponent: BOOLEAN;
+BEGIN
+  IF Chance(m, 30) THEN
+    s := Pick(m, "inf|+inf|-inf|nan|+nan|-nan|0.0|-0.0|1e999|-1e999|1e-999|5e-324|2.4703282292062327e-324|2.4703282292062328e-324|1.7976931348623157e308|1.7976931348623159e308|9007199254740993.0|1e400000|0e99999999999999999999|6.02_2e2_3|2.2250738585072011e-308|2.2250738585072014e-308")
+  ELSE
+    s := Pick(m, "|+|-"); IF Chance(m, 50) THEN s := s + "0" ELSE s := s + Pick(m, "1|2|3|4|5|6|7|8|9"); IF Chance(m, 50) THEN s := s + Decimal(m, 20) END END;
+    exponent := Chance(m, 50);
+    IF ~exponent OR Chance(m, 70) THEN s := s + "." + Decimal(m, 20) END;
+    IF exponent THEN s := s + Pick(m, "e|E") + Pick(m, "|+|-") + Pick(m, "||0|30") + Decimal(m, 2) END
+  END
+RETURN s
+END Float;
+
+PROCEDURE Two(n: INTEGER): STRING;
+VAR s: STRING;
+BEGIN s := Text.FromInt(n); IF n < 10 THEN s := "0" + s END
+RETURN s
+END Two;
+
+PROCEDURE Moment(VAR m: Maker): STRING;
+VAR date, time, s: STRING; year: INTEGER;
+BEGIN
+  year := 1 + Below(m, 9999); IF Chance(m, 70) THEN CASE Below(m, 6) OF 0: year := 0 | 1: year := 1900 | 2: year := 2000 | 3: year := 2023 | 4: year := 2024 | 5: year := 9999 END END;
+  date := Text.FromInt(year); WHILE LEN(date) < 4 DO date := "0" + date END;
+  date := date + "-" + Two(1 + Below(m, 12)) + "-"; IF Chance(m, 20) THEN date := date + Two(1 + Below(m, 28)) ELSE date := date + Pick(m, "28|29|30|31") END;
+  time := Pick(m, "00|23|12|05") + ":" + Pick(m, "59|00|30|29");
+  IF Chance(m, 85) THEN time := time + ":" + Pick(m, "60|59|00|07") END;
+  IF Chance(m, 40) THEN time := time + "." + Several(m, "0|1|2|3|4|5|6|7|8|9", 11) + "7" END;
+  CASE Below(m, 6) OF
+    0: s := date | 1: s := time | 2: s := date + Pick(m, "T|t| ") + time
+  ELSE s := date + Pick(m, "T|t| ") + time + Pick(m, "Z|z|+00:00|-00:00|+05:30|-23:59|+23:59|-07:00") END
+RETURN s
+END Moment;
+
+PROCEDURE String(VAR m: Maker): STRING;
+CONST Plain = "a|b c|#|=|[|]|\t|\u{e9}|\u{6f22}|\u{1f41f}|\u{85}|\u{2028}";
+      Escapes = "|'|\\n|\\t|\\r|\\b|\\f|\\\"|\\\\|\\u0000|\\u00e9|\\uD7FF|\\uE000|\\U0001F41f|\\U0010FFFF|\\u007f|\\e|\\x41|\\xe9|\\xFF";
+VAR s: STRING;
+BEGIN
+  CASE Below(m, 4) OF
+    0: s := "\"" + Several(m, Plain + Escapes, 8) + "\""
+  | 1: s := "'" + Several(m, Plain + "|\"|\\", 8) + "'"
+  | 2: s := "\"\"\"" + Several(m, Plain + Escapes + "|\n|\r\n|\\\n|\\ \t\r\n  \n |\"|\"\"|\"a", 10) + "\"\"\""
+  | 3: s := "'''" + Several(m, Plain + "|\n|\r\n|\\|\"|'|''|'a", 10) + "'''"
+  END
+RETURN s
+END String;
+
+PROCEDURE Gap(VAR m: Maker): STRING;
+RETURN Pick(m, "|| |\n| # c ]\n|\r\n\t")
+END Gap;
+
+PROCEDURE Value(VAR m: Maker; depth: INTEGER): STRING;
+VAR s: STRING; i, n, kind: INTEGER;
+BEGIN
+  kind := Below(m, 100); n := Below(m, 5);
+  IF (depth < 3) & (kind < 14) THEN
+    s := "[";
+    FOR i := 1 TO n DO IF i > 1 THEN s := s + "," END; s := s + Gap(m) + Value(m, depth + 1) + Gap(m) END;
+    IF (n > 0) & Chance(m, 30) THEN s := s + "," END; s := s + Gap(m) + "]"
+  ELSIF (depth < 3) & (kind < 30) THEN
+    s := "{";
+    FOR i := 1 TO n - 1 DO IF i > 1 THEN s := s + "," END; s := s + Gap(m) + Dotted(m) + Pick(m, " = |=|\t=  ") + Value(m, depth + 1) + Gap(m) END;
+    IF (n > 1) & Chance(m, 30) THEN s := s + "," END; s := s + Gap(m) + "}"
+  ELSE
+    CASE Below(m, 7) OF 0, 1: s := Integer(m) | 2: s := Float(m) | 3: s := Moment(m) | 4, 5: s := String(m) | 6: s := Pick(m, "true|false") END
+  END
+RETURN s
+END Value;
+
+PROCEDURE Line(VAR m: Maker): STRING;
+VAR kind: INTEGER; s: STRING;
+BEGIN
+  kind := Below(m, 100);
+  IF kind < 22 THEN s := "[" + Pick(m, "| ") + Dotted(m) + Pick(m, "| ") + "]"
+  ELSIF kind < 36 THEN s := "[[" + Dotted(m) + "]]"
+  ELSIF kind >= 42 THEN s := Dotted(m) + Pick(m, " = |=|\t=  ") + Value(m, 0) END
+RETURN s + Pick(m, "||| | # note|\t#\u{e9}")
+END Line;
+
+(* Lines that the reference accepts one after the other. *)
+PROCEDURE Valid(VAR m: Maker): STRING;
+VAR s, more: STRING; i, count: INTEGER;
+BEGIN
+  count := Below(m, 12); FOR i := 0 TO count DO
+    more := s + Pick(m, "|| ") + Line(m) + Pick(m, "\n|\n|\r\n"); IF Reference.Answer(Text.Encode(more)) # "refused" THEN s := more END
+  END
+RETURN s
+END Valid;
+
+PROCEDURE Loose(VAR m: Maker): STRING;
+VAR s: STRING; i, count: INTEGER;
+BEGIN count := Below(m, 6); FOR i := 0 TO count DO s := s + Line(m) + "\n" END
+RETURN s
+END Loose;
+
+(* Some bytes taken out, written twice, put in, or changed. *)
+PROCEDURE Damaged(VAR m: Maker; data: BYTES): BYTES;
+VAR out: ARRAY 70000 OF BYTE; i, n, from, count, what, b, bad: INTEGER; extra, result: BYTES;
+
+  PROCEDURE Add(b: INTEGER);
+  BEGIN IF n < LEN(out) THEN out[n] := b; INC(n) END
+  END Add;
+
+BEGIN
+  from := Below(m, LEN(data) + 1); count := 1 + Below(m, 4); what := Below(m, 5); n := 0;
+  bad := Below(m, 16);              (* Bytes that are not UTF-8. *)
+  extra := Text.Encode(Pick(m, ".|=|\"|'|\"\"\"|[|]|{|}|,|_|0|-|+|\\|#|\n|\r| |:|e|T|\0|\u{7f}|\u{1f}"));
+  FOR i := 0 TO LEN(data) DO
+    IF i = from THEN
+      IF what = 1 THEN FOR b := i TO i + count - 1 DO IF b < LEN(data) THEN Add(data[b]) END END
+      ELSIF (what = 2) & (bad = 0) THEN Add(80H)
+      ELSIF (what = 2) & (bad = 1) THEN Add(0FFH)
+      ELSIF (what = 2) & (bad = 2) THEN Add(0EDH); Add(0A0H); Add(80H)
+      ELSIF (what = 2) & (bad = 3) THEN Add(0C0H); Add(80H)
+      ELSIF what = 2 THEN FOR b := 0 TO LEN(extra) - 1 DO Add(extra[b]) END END
+    END;
+    IF i < LEN(data) THEN
+      b := data[i];
+      IF (what = 0) & (i >= from) & (i < from + count) THEN (* gone *)
+      ELSIF (i = from) & (what = 3) THEN Add(Below(m, 256))
+      ELSIF (i = from) & (what = 4) THEN Add(ORD(BITS(b) / BITS(LSL(1, Below(m, 8)))))
+      ELSE Add(b) END
+    END
+  END;
+  ASSERT(Managed.Freeze(out, n, result) = Managed.Ok)
+RETURN result
+END Damaged;
+
+PROCEDURE Next*(VAR m: Maker): BYTES;
+VAR data: BYTES;
+BEGIN
+  CASE Below(m, 4) OF
+    0: data := Text.Encode(Valid(m))
+  | 1: data := Text.Encode(Loose(m))
+  | 2: data := Damaged(m, Text.Encode(Valid(m)))
+  | 3: data := Damaged(m, Damaged(m, Text.Encode(Valid(m))))
+  END
+RETURN data
+END Next;
+END Maker.

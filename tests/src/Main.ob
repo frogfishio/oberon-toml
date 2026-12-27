@@ -1,0 +1,780 @@
+(* The rules of TOML 1.0 and 1.1 that the readers in tests/oracle cannot answer: messages, places, paths,
+   limits, files and what stays unchanged. Definitions that clash are the ones
+   in the specification, toml.io/en/v1.0.0 and v1.1.0. *)
+MODULE Main;
+IMPORT TOML, Console := IO.Console, Files := IO.Files, IO, Text;
+
+PROCEDURE Says(text: STRING; status: INTEGER; sentence: STRING);
+VAR doc: TOML.Value; err: TOML.Error; got: INTEGER;
+BEGIN
+  got := TOML.Parse(text, doc, err);
+  IF (got # status) OR (TOML.Explain(err) # sentence) THEN
+    ASSERT(Console.ErrorLine(text + "\n--- " + TOML.Explain(err)) = 0)
+  END;
+  ASSERT((got = status) & (err.code = status));
+  ASSERT(TOML.Explain(err) = sentence);
+  ASSERT(TOML.Kind(doc) = TOML.None)
+END Says;
+
+PROCEDURE Good(text: STRING; VAR doc: TOML.Value);
+VAR err: TOML.Error;
+BEGIN
+  IF TOML.Parse(text, doc, err) # TOML.Ok THEN ASSERT(Console.ErrorLine(text + "\n--- " + TOML.Explain(err)) = 0) END;
+  ASSERT((err.code = TOML.Ok) & (err.line = 0) & (err.offset = -1) & (TOML.Explain(err) = "no error"))
+END Good;
+
+PROCEDURE Accepts(text: STRING);
+VAR doc: TOML.Value;
+BEGIN Good(text, doc)
+END Accepts;
+
+PROCEDURE Messages;
+CONST Escapes = "expected one of \\\\ \\\" \\n \\t \\r \\b \\f \\e \\xHH \\uHHHH \\UHHHHHHHH, or single quotes around the text, where a \\ is only a \\";
+VAR value: STRING;
+BEGIN
+  Says("= 1", TOML.Syntax, "line 1, column 1: expected a key: the letters A to Z and a to z, digits, - and _, or any text in quotes");
+  Says("a. = 1", TOML.Syntax, "line 1, column 4: expected a key: the letters A to Z and a to z, digits, - and _, or any text in quotes");
+  Says("a = 1\r\nport 80", TOML.Syntax, "line 2, column 6: expected = after the key");
+  value := "expected a value: text in quotes, a number, a date, true, false, [ or {";
+  Says("a =", TOML.Syntax, "line 1, column 4: " + value);
+  Says("a = yes", TOML.Syntax, "line 1, column 5: " + value);
+  Says("a = [1,,2]", TOML.Syntax, "line 1, column 8: " + value);
+  Says("a = 1 b = 2", TOML.Syntax, "line 1, column 7: expected the end of the line");
+  Says("[a] b = 2", TOML.Syntax, "line 1, column 5: expected the end of the line");
+  Says("a = \"b\nc = 1", TOML.Syntax, "line 1, column 7: expected a closing quote before the end of the line");
+  Says("x = 1\na = '''b\nc = 1\n", TOML.Syntax, "line 2, column 5: expected three closing quotes for the text that starts here");
+  Says("a = 'b\u{7f}'", TOML.Syntax, "line 1, column 7: expected a printable character or a tab, not a control character");
+  Says("a = 1\rb = 2", TOML.Syntax, "line 1, column 6: expected a printable character or a tab, not a control character");
+  Says("a = '''x\0y", TOML.Syntax, "line 1, column 9: expected a printable character or a tab, not a control character");
+  Says("a = 1\u{7f}", TOML.Syntax, "line 1, column 6: expected a printable character or a tab, not a control character");
+  Says("a = 1 # x\u{1}y", TOML.Syntax, "line 1, column 10: expected a printable character or a tab, not a control character");
+  Says("a = \"C:\\Users\"", TOML.Syntax, "line 1, column 8: " + Escapes); Says("a = \"\\q\"", TOML.Syntax, "line 1, column 6: " + Escapes);
+  Says("a = \"\\x4\"", TOML.Syntax, "line 1, column 6: " + Escapes); Says("a = \"\\E\"", TOML.Syntax, "line 1, column 6: " + Escapes);
+  Says("\u{e4} = 1", TOML.Syntax, "line 1, column 1: expected a key: the letters A to Z and a to z, digits, - and _, or any text in quotes");
+  Says("a = \"\\uD800\"", TOML.Syntax, "line 1, column 6: expected the code of a Unicode character");
+  Says("a = \"\\U00110000\"", TOML.Syntax, "line 1, column 6: expected the code of a Unicode character");
+  Says("a = 127.0.0.1", TOML.Syntax, "line 1, column 5: expected a number, or quotes around a text");
+  Says("a = 1__0", TOML.Syntax, "line 1, column 5: expected a number, or quotes around a text");
+  Says("a = +0x1", TOML.Syntax, "line 1, column 5: expected a number, or quotes around a text");
+  Says("a = 1.", TOML.Syntax, "line 1, column 5: expected a number, or quotes around a text");
+  Says("a = 007", TOML.Syntax, "line 1, column 5: expected a number without a leading zero");
+  value := "line 1, column 5: expected a date or a time such as 2026-01-31, 08:30:00 or 2026-01-31T08:30:00Z";
+  Says("a = 12:3", TOML.Syntax, value); Says("a = 12:30:", TOML.Syntax, value); Says("a = 12:30.5", TOML.Syntax, value);
+  Says("a = 2026-01-31T12", TOML.Syntax, value); Says("a = 12:30Z", TOML.Syntax, value); Says("a = 12:30:00.", TOML.Syntax, value);
+  Says("a = 2026-02-29", TOML.Syntax, "line 1, column 5: expected a date and a time that exist");
+  Says("a = 2026-02-01T24:00:00", TOML.Syntax, "line 1, column 5: expected a date and a time that exist");
+  Says("a = 2026-02-01T01:00:00+24:00", TOML.Syntax, "line 1, column 5: expected a date and a time that exist");
+  Says("[a", TOML.Syntax, "line 1, column 3: expected ] after the name of the table");
+  Says("[[a] ]", TOML.Syntax, "line 1, column 4: expected ]] after the name of the table");
+  Says("a = [1 2]", TOML.Syntax, "line 1, column 8: expected a comma or ] after the value");
+  Says("a = [1,\n2,\n", TOML.Syntax, "line 1, column 5: expected a closing ] for the array that starts here");
+  Says("a = {b = 1 c = 2}", TOML.Syntax, "line 1, column 12: expected a comma or } after the value");
+  value := "expected a closing } for the table that starts here";
+  Says("a = {b = 1", TOML.Syntax, "line 1, column 5: " + value); Says("a = {", TOML.Syntax, "line 1, column 5: " + value);
+  Says("x = 1\na = {b = 1,\n# }\n", TOML.Syntax, "line 2, column 5: " + value);
+  Says("a = {b = 1\nc = 2\n", TOML.Syntax, "line 2, column 1: expected a comma or } after the value");
+  Says("a = {,}", TOML.Syntax, "line 1, column 6: expected a key: the letters A to Z and a to z, digits, - and _, or any text in quotes");
+  Says("a = {b = 1,,}", TOML.Syntax, "line 1, column 12: expected a key: the letters A to Z and a to z, digits, - and _, or any text in quotes");
+  Says("a = {b =\n1}", TOML.Syntax, "line 1, column 9: expected a value: text in quotes, a number, a date, true, false, [ or {");
+  Says("a = {b\n= 1}", TOML.Syntax, "line 1, column 7: expected = after the key");
+  Says("'''a''' = 1", TOML.Syntax,
+       "line 1, column 1: expected a key in single quotes or one pair of double quotes, not in three");
+  Says("a = 9223372036854775808", TOML.Overflow, "line 1, column 5: an integer must fit in 64 bits");
+  Says("a = -9223372036854775809", TOML.Overflow, "line 1, column 5: an integer must fit in 64 bits");
+  Says("a = 0x8000000000000000", TOML.Overflow, "line 1, column 5: an integer must fit in 64 bits")
+END Messages;
+
+PROCEDURE Clashes;
+BEGIN
+  Says("name = 'Tom'\n\nname = 'Pradyun'", TOML.Duplicate, "line 3, column 1: the key name is already defined on line 1");
+  Says("spelling = 1\n\"spelling\" = 2", TOML.Duplicate, "line 2, column 1: the key spelling is already defined on line 1");
+  Says("fruit.apple = 1\nfruit.apple.smooth = true", TOML.Duplicate,
+       "line 2, column 7: the key fruit.apple is already defined on line 1 and cannot be added to here");
+  Says("[fruit]\napple = 'red'\n[fruit]\norange = 'orange'", TOML.Duplicate,
+       "line 3, column 2: the key fruit is already defined on line 1");
+  Says("[fruit]\napple = 'red'\n[fruit.apple]\ntexture = 'smooth'", TOML.Duplicate,
+       "line 3, column 8: the key fruit.apple is already defined on line 2");
+  Says("[fruit]\napple.color = 'red'\napple.taste.sweet = true\n[fruit.apple]", TOML.Duplicate,
+       "line 4, column 8: the key fruit.apple is already defined on line 2");
+  Says("[fruit]\napple.color = 'red'\napple.taste.sweet = true\n[fruit.apple.taste]", TOML.Duplicate,
+       "line 4, column 14: the key fruit.apple.taste is already defined on line 3");
+  Accepts("[fruit]\napple.color = 'red'\napple.taste.sweet = true\n[fruit.apple.texture]\nsmooth = true");
+  Accepts("[x.y.z.w]\n[x]");
+  Says("[product]\ntype = { name = 'Nail' }\ntype.edible = false", TOML.Duplicate,
+       "line 3, column 1: the key product.type is already defined on line 2 and cannot be added to here");
+  Says("[product]\ntype.name = 'Nail'\ntype = { edible = false }", TOML.Duplicate,
+       "line 3, column 1: the key product.type is already defined on line 2");
+  Says("t = { a.b = 1 }\n[t.a.c]", TOML.Duplicate, "line 2, column 2: the key t is already defined on line 1 and cannot be added to here");
+  Says("[fruit.physical]\ncolor = 'red'\n[[fruit]]\nname = 'apple'", TOML.Duplicate,
+       "line 3, column 3: the key fruit is already defined on line 1");
+  Says("fruits = []\n[[fruits]]", TOML.Duplicate, "line 2, column 3: the key fruits is already defined on line 1");
+  Says("[[fruits]]\nname = 'apple'\n[[fruits.varieties]]\nname = 'red'\n[fruits.varieties]", TOML.Duplicate,
+       "line 5, column 9: the key fruits[0].varieties is already defined on line 3");
+  Says("[a.b.c]\nz = 9\n[a]\nb.c.t = 1", TOML.Duplicate,
+       "line 4, column 3: the key a.b.c is already defined on line 1 and cannot be added to here");
+  Says("'x\\\n' = 1", TOML.Syntax, "line 1, column 4: expected a closing quote before the end of the line");
+  Says("\"\\n\u{85}\u{202e}\" = 1\n\"\\n\\u0085\\u202e\" = 1", TOML.Duplicate,
+       "line 2, column 1: the key \"\\u000a\\u0085\\u202e\" is already defined on line 1")
+END Clashes;
+
+(* No message holds any of a value, however the file is broken. *)
+PROCEDURE Secrets;
+CONST Text1 = "a = \"hunter\\u0032\"\nb = 'hunter2'\nc = [\"hunter2\", {d = '''hunter2'''}]\ne = \"\"\"\nhunter2\"\"\"\nf = 2026-12-26\n";
+VAR doc: TOML.Value; err: TOML.Error; head, tail, extra: STRING; i, k, broken: INTEGER;
+BEGIN
+  Accepts(Text1); broken := 0;
+  FOR i := 0 TO LEN(Text1) - 1 DO
+    ASSERT(Text.Substr(Text1, 0, i, head) & Text.Substr(Text1, i + 1, LEN(Text1) - i - 1, tail));
+    FOR k := 0 TO 3 DO
+      CASE k OF 0: extra := "" | 1: extra := "\"" | 2: extra := "\n" | 3: extra := "'" END;
+      IF TOML.Parse(head + (extra + tail), doc, err) # TOML.Ok THEN INC(broken) END;
+      ASSERT(Text.Find(TOML.Explain(err), "unt") < 0);
+      IF TOML.Parse(head + extra, doc, err) # TOML.Ok THEN INC(broken) END;
+      ASSERT(Text.Find(TOML.Explain(err), "unt") < 0)
+    END
+  END;
+  ASSERT(broken > 300)
+END Secrets;
+
+(* Every byte on its own in a comment, a text and a literal text. *)
+PROCEDURE EveryByte;
+VAR b, k, status, want: INTEGER; one: ARRAY 1 OF BYTE; doc: TOML.Value; err: TOML.Error; data: BYTES;
+BEGIN
+  FOR b := 0 TO 255 DO
+    one[0] := b;
+    FOR k := 0 TO 3 DO
+      IF k = 0 THEN data := Text.Encode("#") + BYTES(one)
+      ELSIF k = 1 THEN data := Text.Encode("a = \"") + BYTES(one) + Text.Encode("\"")
+      ELSIF k = 2 THEN data := Text.Encode("a = '") + BYTES(one) + Text.Encode("'")
+      ELSE data := Text.Encode("a = '''.") + BYTES(one) + Text.Encode(".'''") END;
+      want := TOML.Ok;
+      IF b >= 128 THEN want := TOML.InvalidUTF8
+      ELSIF (b < 32) & (b # 9) & ~((b = 10) & ((k = 0) OR (k = 3))) OR (b = 127) THEN want := TOML.Syntax
+      ELSIF (k = 1) & ((b = 34) OR (b = 92)) OR (k = 2) & (b = 39) THEN want := TOML.Syntax END;
+      status := TOML.ParseBytes(data, doc, err);
+      ASSERT(status = want);
+      IF b >= 128 THEN ASSERT((err.offset < LEN(data)) & (data[err.offset] = b)) END
+    END
+  END
+END EveryByte;
+
+PROCEDURE Same(a, b: TOML.DateTime): BOOLEAN;
+RETURN (a.kind = b.kind) & (a.year = b.year) & (a.month = b.month) & (a.day = b.day) & (a.hour = b.hour) & (a.minute = b.minute) &
+       (a.second = b.second) & (a.nanos = b.nanos) & (a.offsetMinutes = b.offsetMinutes) & (a.offsetUnknown = b.offsetUnknown)
+END Same;
+
+(* RFC 3339, section 5.8, has these leap seconds; section 5.6 the year 0000. *)
+PROCEDURE Moments;
+VAR doc: TOML.Value; t, want: TOML.DateTime; date: STRING;
+BEGIN
+  Good("a = 1990-12-31T23:59:60Z\nb = 1990-12-31T15:59:60-08:00\nc = 0000-02-29\nd = 07:32:60.9999999999", doc);
+  ASSERT(TOML.GetDateTime(doc, "b", t) = TOML.Ok);
+  want.kind := TOML.OffsetDateTime; want.year := 1990; want.month := 12; want.day := 31; want.hour := 15; want.minute := 59;
+  want.second := 60; want.offsetMinutes := -480; ASSERT(Same(t, want));
+  ASSERT(TOML.GetDateTime(doc, "c", t) = TOML.Ok);
+  want.kind := TOML.LocalDate; want.year := 0; want.month := 2; want.day := 29; want.hour := 0; want.minute := 0;
+  want.second := 0; want.offsetMinutes := 0; ASSERT(Same(t, want));
+  ASSERT(TOML.GetDateTime(doc, "d", t) = TOML.Ok);
+  want.kind := TOML.LocalTime; want.month := 0; want.day := 0; want.hour := 7; want.minute := 32; want.second := 60;
+  want.nanos := 999999999; ASSERT(Same(t, want));
+  Good("a = 2026-01-31T08:30-00:00\nb = 2026-01-31 08:30+00:00\nc = 2026-01-31t23:59\nd = 00:07", doc); want.kind := TOML.OffsetDateTime;
+  want.year := 2026; want.month := 1; want.day := 31; want.hour := 8; want.minute := 30; want.second := 0; want.nanos := 0;
+  want.offsetUnknown := TRUE; ASSERT((TOML.GetDateTime(doc, "a", t) = TOML.Ok) & Same(t, want));
+  want.offsetUnknown := FALSE; ASSERT((TOML.GetDateTime(doc, "b", t) = TOML.Ok) & Same(t, want));
+  want.kind := TOML.LocalDateTime; want.hour := 23; want.minute := 59; ASSERT((TOML.GetDateTime(doc, "c", t) = TOML.Ok) & Same(t, want));
+  want.kind := TOML.LocalTime; want.year := 0; want.month := 0; want.day := 0; want.hour := 0; want.minute := 7;
+  ASSERT((TOML.GetDateTime(doc, "d", t) = TOML.Ok) & Same(t, want));
+  Accepts("a = 1991-01-01T00:59:60+01:00");
+  Accepts("a = 1990-12-31T23:59:60");
+  date := "line 1, column 5: expected a date and a time that exist";
+  Says("a = 1990-12-31T23:59:60+01:00", TOML.Syntax, date);
+  Says("a = 1990-12-30T23:59:60Z", TOML.Syntax, date);
+  Says("a = 1990-12-31T22:59:60Z", TOML.Syntax, date);
+  Says("a = 23:59:61", TOML.Syntax, date); Says("a = 24:00", TOML.Syntax, date); Says("a = 23:60", TOML.Syntax, date);
+  Says("a = 1900-02-29", TOML.Syntax, date);
+  Says("a = 2026-00-10", TOML.Syntax, date);
+  Says("a = 2026-13-10", TOML.Syntax, date);
+  Says("a = 2026-04-31", TOML.Syntax, date);
+  Says("a = 2026-04-00", TOML.Syntax, date);
+  Says("a = 10:60:00", TOML.Syntax, date);
+  Accepts("a = 2000-02-29"); Accepts("a = 2024-02-29 # note")
+END Moments;
+
+PROCEDURE Places;
+VAR doc, v: TOML.Value; err: TOML.Error;
+
+  PROCEDURE At(path: STRING; line, column: INTEGER);
+  BEGIN
+    ASSERT(TOML.Get(doc, path, v) = TOML.Ok);
+    ASSERT((TOML.Line(v) = line) & (TOML.Column(v) = column));
+    ASSERT(TOML.Path(v) = path)
+  END At;
+
+BEGIN
+  Good("# \u{1f41f}\r\n'\u{e9}' . b = 1\r\n[x.y.z]\n[x]\n  k = [ 1,\n   [2, 3] ]\n[[x.l]]\n[[x.l]]\n\"\u{e9}\u{1f41f}\".q=2\n", doc);
+  At("", 1, 1); At("\"\u{e9}\"", 2, 1); At("\"\u{e9}\".b", 2, 7);
+  At("x", 4, 2); At("x.y", 3, 4); At("x.y.z", 3, 6);
+  At("x.k", 5, 3); At("x.k[0]", 5, 9); At("x.k[1]", 6, 4); At("x.k[1][1]", 6, 8);
+  At("x.l", 7, 5); At("x.l[0]", 7, 5); At("x.l[1]", 8, 5); At("x.l[1].\"\u{e9}\u{1f41f}\"", 9, 1);
+  At("x.l[1].\"\u{e9}\u{1f41f}\".q", 9, 6);
+  (* The offset counts bytes, the column characters. *)
+  ASSERT(TOML.Parse("a = 1\n'\u{e9}\u{1f41f}' = ?", doc, err) = TOML.Syntax);
+  ASSERT((err.offset = 17) & (err.line = 2) & (err.column = 8) & (err.key = "") & (err.firstLine = 0));
+  ASSERT(TOML.Parse("[t]\n  a = 1\na = 2", doc, err) = TOML.Duplicate);
+  ASSERT((err.offset = 12) & (err.key = "t.a") & (err.firstLine = 2) & (err.firstColumn = 3));
+  At("x", 4, 2)   (* two failures left doc as it was *)
+END Places;
+
+(* A byte order mark at the start is skipped and takes no column. *)
+PROCEDURE Mark;
+CONST Key = "expected a key: the letters A to Z and a to z, digits, - and _, or any text in quotes";
+VAR doc, v: TOML.Value; err: TOML.Error; report: Files.Report; data: BYTES; why: INTEGER;
+BEGIN
+  data := Text.Encode("\u{feff}a = 1");
+  ASSERT(TOML.ParseBytes(data, doc, err) = TOML.Ok);
+  ASSERT((TOML.Line(doc) = 1) & (TOML.Column(doc) = 1));
+  ASSERT(TOML.Get(doc, "a", v) = TOML.Ok); ASSERT((TOML.Line(v) = 1) & (TOML.Column(v) = 1));
+  ASSERT(Files.Replace("mark.toml", data, report) = IO.Ok);
+  ASSERT(TOML.LoadFile("mark.toml", doc, err) = TOML.Ok); ASSERT(Files.Remove("mark.toml", why) = IO.Ok);
+  Accepts("\u{feff}"); Accepts("\u{feff}\r\n[a]"); Accepts("a = '\u{feff}' # \u{feff}");
+  ASSERT(TOML.ParseBytes(Text.Encode("\u{feff}a = ?"), doc, err) = TOML.Syntax);
+  ASSERT((err.line = 1) & (err.column = 5) & (err.offset = 7));
+  ASSERT(TOML.ParseBytes(Text.Encode("\u{feff}a = 1\na = 2"), doc, err) = TOML.Duplicate);
+  ASSERT((err.line = 2) & (err.column = 1) & (err.offset = 9) & (err.firstLine = 1) & (err.firstColumn = 1));
+  Says("\u{feff}\u{feff}a = 1", TOML.Syntax, "line 1, column 1: " + Key);
+  Says(" \u{feff}a = 1", TOML.Syntax, "line 1, column 2: " + Key);
+  Says("a = 1\n\u{feff}b = 1", TOML.Syntax, "line 2, column 1: " + Key);
+  Says("a = 1\u{feff}", TOML.Syntax, "line 1, column 6: expected the end of the line")
+END Mark;
+
+PROCEDURE Paths;
+VAR doc, v, none, item: TOML.Value; n, i: INTEGER; x: REAL; s, name: STRING; truth: BOOLEAN; t: TOML.DateTime;
+
+  PROCEDURE Is(path: STRING; want: INTEGER);
+  VAR n: INTEGER;
+  BEGIN
+    n := -7; ASSERT(TOML.GetInt(doc, path, n) = TOML.Ok); ASSERT(n = want)
+  END Is;
+
+  (* No getter changes its result when it fails. *)
+  PROCEDURE Fails(path: STRING; want: INTEGER);
+  BEGIN
+    n := -7; x := -7.0; s := "-7"; truth := TRUE; t.year := -7;
+    ASSERT((TOML.GetInt(doc, path, n) = want) & (n = -7));
+    ASSERT((TOML.GetReal(doc, path, x) = want) & (x = -7.0));
+    ASSERT((TOML.GetText(doc, path, s) = want) & (s = "-7"));
+    ASSERT((TOML.GetBool(doc, path, truth) = want) & truth);
+    ASSERT((TOML.GetDateTime(doc, path, t) = want) & (t.year = -7))
+  END Fails;
+
+BEGIN
+  Good("a.b = 1\n\"a.b\" = 2\n\"\" = 3\n\"'\" = 4\n'\"' = 5\n'[0]' = 6\nlist = [[7, 8], {c = 9}]\nt = {}\nfalse = false\n", doc);
+  Is("a.b", 1); Is("\"a.b\"", 2); Is("'a.b'", 2); Is("''", 3); Is("\"'\"", 4); Is("'\"'", 5); Is("\"\\\"\"", 5); Is("'[0]'", 6);
+  Is("list[0][1]", 8); Is("list[1].c", 9); Is("\"a\".\"b\"", 1); Is("list[00][000001]", 8);
+  Fails("b", TOML.Missing); Fails("a.c", TOML.Missing); Fails("a.c.d", TOML.Missing); Fails("list[2]", TOML.Missing);
+  Fails("list[99999999999999999999999]", TOML.Missing); Fails("t.x", TOML.Missing); Fails("A", TOML.Missing);
+  Fails("a.b.c", TOML.WrongType); Fails("a", TOML.WrongType); Fails("a[0]", TOML.WrongType); Fails("[0]", TOML.WrongType);
+  Fails("list.c", TOML.WrongType); Fails("", TOML.WrongType); Fails("list", TOML.WrongType);
+  Fails("a.", TOML.InvalidPath); Fails(".a", TOML.InvalidPath); Fails("a..b", TOML.InvalidPath); Fails("a b", TOML.InvalidPath);
+  Fails("a .b", TOML.InvalidPath); Fails("list[", TOML.InvalidPath); Fails("list[]", TOML.InvalidPath); Fails("list[-1]", TOML.InvalidPath);
+  Fails("list[0", TOML.InvalidPath); Fails("list[0]c", TOML.InvalidPath); Fails("'a", TOML.InvalidPath); Fails("\u{e9}", TOML.InvalidPath);
+  Fails("none.x y", TOML.InvalidPath); Fails("'''a'''", TOML.InvalidPath);
+
+  (* A value is read like a document. *)
+  ASSERT(TOML.Get(doc, "list", v) = TOML.Ok); ASSERT((TOML.Count(v) = 2) & (TOML.Key(v) = "list"));
+  ASSERT((TOML.GetInt(v, "[0][0]", n) = TOML.Ok) & (n = 7));
+  i := 1; ASSERT(TOML.Next(v, i, v)); ASSERT((i = 2) & (TOML.Path(v) = "list[1]") & (TOML.Key(v) = ""));
+  ASSERT((TOML.GetInt(v, "c", n) = TOML.Ok) & (n = 9));
+  i := 1; ASSERT(~TOML.Next(v, i, v)); ASSERT((i = 1) & (TOML.Path(v) = "list[1]"));
+  i := -1; ASSERT(~TOML.Next(v, i, v)); ASSERT(i = -1);
+  ASSERT((TOML.Get(doc, "zz", v) = TOML.Missing) & (TOML.Path(v) = "list[1]"));
+
+  (* Each key as it comes back, and by its quoted name. *)
+  i := 0;
+  WHILE TOML.Next(doc, i, item) DO
+    name := TOML.Key(item); ASSERT(TOML.Path(item) = TOML.Quote(name));
+    ASSERT(TOML.Get(doc, TOML.Quote(name), v) = TOML.Ok); ASSERT((TOML.Key(v) = name) & (TOML.Line(v) = TOML.Line(item)))
+  END;
+  ASSERT((i = 9) & (TOML.Count(doc) = 9));
+
+  (* Nothing was read into none. *)
+  ASSERT((TOML.Kind(none) = TOML.None) & (TOML.Count(none) = 0) & (TOML.Line(none) = 0) & (TOML.Column(none) = 0));
+  ASSERT((TOML.Path(none) = "") & (TOML.Key(none) = "")); i := 0; ASSERT(~TOML.Next(none, i, v));
+  ASSERT(TOML.GetInt(none, "", n) = TOML.Missing); ASSERT(TOML.GetInt(none, "a.b[0]", n) = TOML.Missing);
+  ASSERT(TOML.GetInt(none, "a..b", n) = TOML.InvalidPath)
+END Paths;
+
+(* TOML 1.1: tables over several lines, a comma after the last value, \e, \xHH. *)
+PROCEDURE Newer;
+VAR doc, v: TOML.Value; s: STRING; n: INTEGER;
+BEGIN
+  Good("a = { # note\n  b = 1, # }\r\n\n  c.d = [2, {e = 3,}],\n  f = {\n},\n}\ng = \"\\e[0m\\x41\\xe9\\xFF\\x00\"\n", doc);
+  ASSERT((TOML.GetInt(doc, "a.b", n) = TOML.Ok) & (n = 1)); ASSERT((TOML.GetInt(doc, "a.c.d[1].e", n) = TOML.Ok) & (n = 3));
+  ASSERT((TOML.Get(doc, "a.c", v) = TOML.Ok) & (TOML.Line(v) = 4) & (TOML.Column(v) = 3)); ASSERT((TOML.Get(doc, "a.f", v) = TOML.Ok) & (TOML.Count(v) = 0));
+  ASSERT((TOML.GetText(doc, "g", s) = TOML.Ok) & (s = "\u{1b}[0mA\u{e9}\u{ff}\0"));
+  (* Written, all of it is 1.0. *)
+  ASSERT(TOML.Format(doc) = "a = {b = 1, c.d = [2, {e = 3}], f = {}}\ng = \"\\u001b[0mA\u{e9}\u{ff}\\u0000\"\n");
+  Good("a = 08:30\nb = 2026-01-31 08:30Z\nc = [2026-01-31T08:30, 08:30:15.5, 2026-01-31]", doc);
+  ASSERT(TOML.Format(doc) = "a = 08:30:00\nb = 2026-01-31 08:30:00Z\nc = [2026-01-31T08:30:00, 08:30:15.5, 2026-01-31]\n");
+  ASSERT((TOML.GetSource(doc, "a", s) = TOML.Ok) & (s = "08:30"))
+END Newer;
+
+PROCEDURE Reals;
+VAR doc, none: TOML.Value; x: REAL; n: INTEGER;
+
+  PROCEDURE Is(path: STRING; want: REAL);
+  BEGIN x := 1.5; ASSERT(TOML.GetReal(doc, path, x) = TOML.Ok); ASSERT(x = want); ASSERT(TOML.RealOr(doc, path, 1.5) = want)
+  END Is;
+
+  (* The value and the default stay. *)
+  PROCEDURE No(path: STRING; status: INTEGER);
+  BEGIN x := 1.5; ASSERT((TOML.GetReal(doc, path, x) = status) & (x = 1.5)); ASSERT(TOML.RealOr(doc, path, 2.5) = 2.5)
+  END No;
+
+BEGIN
+  Good("a = 3\nb = 9007199254740992\nc = 9007199254740993\nd = -9007199254740993\ne = 3.0\nf = 1e999\ng = '1.0'\nh = -9007199254740992\ni = 9007199254740994\nj = 9223372036854775807\nk = -0\nl = -9223372036854775808\nm = 9223372036854774784\no = true\np = []\nq = 9007199254740993.0", doc);
+  Is("a", 3.0); Is("e", 3.0); Is("k", 0.0); Is("b", 9007199254740992.0); Is("h", -9007199254740992.0); Is("i", 9007199254740994.0);
+  Is("l", -9223372036854775808.0); Is("m", 9223372036854774784.0); Is("q", 9007199254740992.0);
+  No("c", TOML.Overflow); No("d", TOML.Overflow); No("j", TOML.Overflow);
+  No("g", TOML.WrongType); No("o", TOML.WrongType); No("p", TOML.WrongType); No("", TOML.WrongType); No("a.b", TOML.WrongType);
+  No("none", TOML.Missing); No("p[0]", TOML.Missing); No("a b", TOML.InvalidPath);
+  n := 5; ASSERT((TOML.GetInt(doc, "e", n) = TOML.WrongType) & (n = 5));
+  ASSERT((TOML.GetReal(doc, "f", x) = TOML.Ok) & (x > 1.7976931348623157E+308));
+
+  (* The others with a default. *)
+  ASSERT((TOML.IntOr(doc, "a", 7) = 3) & (TOML.IntOr(doc, "j", 7) = 9223372036854775807));
+  ASSERT((TOML.IntOr(doc, "none", 7) = 7) & (TOML.IntOr(doc, "e", 7) = 7) & (TOML.IntOr(doc, "g", 7) = 7) & (TOML.IntOr(doc, "a.", 7) = 7) & (TOML.IntOr(none, "a", 7) = 7));
+  ASSERT(TOML.BoolOr(doc, "o", FALSE) & TOML.BoolOr(doc, "none", TRUE) & TOML.BoolOr(doc, "a", TRUE) & TOML.BoolOr(doc, "o.", TRUE) & ~TOML.BoolOr(doc, "g", FALSE));
+  ASSERT((TOML.TextOr(doc, "g", "x") = "1.0") & (TOML.TextOr(doc, "none", "x") = "x") & (TOML.TextOr(doc, "a", "x") = "x") & (TOML.TextOr(doc, "[", "x") = "x"))
+END Reals;
+
+PROCEDURE Repeated(s: STRING; count: INTEGER): STRING;
+VAR all: STRING;
+BEGIN ASSERT(Text.Repeat(s, count, all))
+RETURN all
+END Repeated;
+
+(* text is read under these limits, and not when any one is less by one. *)
+PROCEDURE Limit(text: STRING; depth, entries: INTEGER; deep, many: STRING);
+VAR limits: TOML.Limits; doc, kept: TOML.Value; err: TOML.Error; data: BYTES;
+BEGIN
+  data := Text.Encode(text); TOML.Defaults(limits); limits.bytes := LEN(data); limits.depth := depth; limits.entries := entries;
+  Good("old = 1", kept);
+  ASSERT(TOML.ParseBytesWithin(data, limits, doc, err) = TOML.Ok);
+  DEC(limits.bytes); doc := kept;
+  ASSERT(TOML.ParseBytesWithin(data, limits, doc, err) = TOML.TooLarge); ASSERT((TOML.Explain(err) = "the input is larger than the limit") & (err.offset = -1)); INC(limits.bytes);
+  DEC(limits.depth);
+  ASSERT(TOML.ParseBytesWithin(data, limits, doc, err) = TOML.TooLarge); ASSERT(TOML.Explain(err) = deep + "this is nested deeper than the limit"); INC(limits.depth);
+  DEC(limits.entries);
+  ASSERT(TOML.ParseBytesWithin(data, limits, doc, err) = TOML.TooLarge); ASSERT(TOML.Explain(err) = many + "there are more values than the limit");
+  ASSERT(TOML.Path(doc) + TOML.Key(doc) = ""); ASSERT((TOML.Count(doc) = 1) & (TOML.Get(doc, "old", doc) = TOML.Ok))
+END Limit;
+
+PROCEDURE Limits;
+VAR limits, wrong: TOML.Limits; doc: TOML.Value; err: TOML.Error; none: BYTES; i: INTEGER;
+BEGIN
+  Limit("a = 1", 1, 1, "line 1, column 1: ", "line 1, column 1: ");
+  Limit("a.b.c = 1\nd = 2", 3, 4, "line 1, column 5: ", "line 2, column 1: ");
+  Limit("[a.b.c]\n[d]", 3, 4, "line 1, column 6: ", "line 2, column 2: ");
+  Limit("[[a]]\n[[a]]", 2, 3, "line 1, column 3: ", "line 2, column 3: ");
+  Limit("a = [[\n[]], 1]", 3, 4, "line 2, column 1: ", "line 2, column 6: ");
+  Limit("a = {b = {c = 1}, d = 2}", 3, 4, "line 1, column 11: ", "line 1, column 19: ");
+
+  TOML.Defaults(limits);
+  ASSERT((limits.bytes = 16777216) & (limits.depth = 100) & (limits.entries = 500000));
+  Accepts("a = " + (Repeated("[", 100) + Repeated("]", 100)));
+  Says("a = " + Repeated("[", 200), TOML.TooLarge, "line 1, column 105: this is nested deeper than the limit");
+  Says("a = " + Repeated("{a = ", 200000), TOML.TooLarge, "line 1, column 501: this is nested deeper than the limit");
+  Says(Repeated("a.", 200000), TOML.TooLarge, "line 1, column 201: this is nested deeper than the limit");
+  Says("a = [" + Repeated("0,", 500000), TOML.TooLarge, "line 1, column 1000004: there are more values than the limit");
+  limits.depth := TOML.MaxDepth;
+  ASSERT(TOML.ParseBytesWithin(Text.Encode("a = " + (Repeated("[", 1000) + Repeated("]", 1000))), limits, doc, err) = TOML.Ok);
+  ASSERT(TOML.ParseBytesWithin(Text.Encode("a = " + Repeated("{a = ", 999) + "{" + Repeated("}", 1000)), limits, doc, err) = TOML.Ok);
+
+  FOR i := 0 TO 6 DO
+    TOML.Defaults(wrong);
+    CASE i OF
+      0: wrong.bytes := -1 | 1: wrong.bytes := TOML.MaxBytes + 1 | 2: wrong.depth := -1
+    | 3: wrong.depth := TOML.MaxDepth + 1 | 4: wrong.entries := -1
+    | 5: wrong.text := -1 | 6: wrong.text := TOML.MaxBytes + 1
+    END;
+    ASSERT(TOML.ParseBytesWithin(none, wrong, doc, err) = TOML.InvalidRange);
+    ASSERT(TOML.Explain(err) = "the limits are out of range");
+    ASSERT(TOML.LoadFileWithin("x", wrong, doc, err) = TOML.InvalidRange)
+  END;
+  wrong.bytes := 0; wrong.depth := 0; wrong.entries := 0; wrong.text := 0;
+  ASSERT(TOML.ParseBytesWithin(none, wrong, doc, err) = TOML.Ok);
+  ASSERT((TOML.Kind(doc) = TOML.Map) & (TOML.Count(doc) = 0) & (TOML.Line(doc) = 1))
+END Limits;
+
+(* Long enough to cross every block, with a character across each border. *)
+PROCEDURE Long;
+VAR doc: TOML.Value; err: TOML.Error; s, got: STRING; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 5 DO
+    s := Repeated("x", i) + Repeated("\u{1f41f}\u{e9}", 1500);
+    Good("'" + (s + "' = '") + (s + "'"), doc);
+    ASSERT((TOML.GetText(doc, "'" + (s + "'"), got) = TOML.Ok) & (got = s));
+    ASSERT(TOML.ParseBytes(Text.Encode("#" + s) + BYTES("a\u{e9}"::bytes) + BYTES("\n"::bytes), doc, err) = TOML.Ok)
+  END
+END Long;
+
+(* Nothing but the later bytes of characters, over more than a block. *)
+PROCEDURE NoStart;
+VAR rest: ARRAY 1100 OF BYTE; i: INTEGER; doc: TOML.Value; err: TOML.Error;
+BEGIN
+  FOR i := 0 TO LEN(rest) - 1 DO rest[i] := 80H END;
+  ASSERT(TOML.ParseBytes(BYTES(rest), doc, err) = TOML.InvalidUTF8); ASSERT((err.offset = 0) & (err.line = 1) & (err.column = 1))
+END NoStart;
+
+PROCEDURE Broken(at: INTEGER);
+VAR data: BYTES; one: ARRAY 1 OF BYTE; doc: TOML.Value; err: TOML.Error;
+BEGIN
+  one[0] := 0F0H;
+  data := Text.Encode("#" + Repeated("x", at - 1)) + BYTES(one) + Text.Encode("xyz");
+  ASSERT(TOML.ParseBytes(data, doc, err) = TOML.InvalidUTF8);
+  ASSERT((err.offset = at) & (err.line = 1) & (err.column = at + 1));
+  ASSERT(TOML.ParseBytes(Text.Encode("#" + Repeated("x", at - 1)) + BYTES(one), doc, err) = TOML.InvalidUTF8);
+  ASSERT(err.offset = at);
+  ASSERT(TOML.ParseBytes(Text.Encode("#\u{e9}") + BYTES(one) + Text.Encode("xyz"), doc, err) = TOML.InvalidUTF8);
+  ASSERT((err.offset = 3) & (err.column = 3)); ASSERT(err.line = 1)
+END Broken;
+
+PROCEDURE Written(path, text: STRING);
+VAR report: Files.Report;
+BEGIN ASSERT(Files.WriteText(path, text, report) = IO.Ok)
+END Written;
+
+PROCEDURE FromFiles;
+VAR doc: TOML.Value; err: TOML.Error; limits: TOML.Limits; port, why: INTEGER;
+BEGIN
+  Written("good.toml", "port = 9000\n"); Written("bad.toml", "port = 9000\nport = 9001\n");
+  ASSERT(TOML.LoadFile("good.toml", doc, err) = TOML.Ok);
+  ASSERT((TOML.GetInt(doc, "port", port) = TOML.Ok) & (port = 9000));
+  ASSERT(TOML.LoadFile("bad.toml", doc, err) = TOML.Duplicate);
+  ASSERT(TOML.Explain(err) = "bad.toml, line 2, column 1: the key port is already defined on line 1");
+  ASSERT(TOML.LoadFile("no\n.toml", doc, err) = TOML.FileMissing);
+  ASSERT(TOML.Explain(err) = "no?.toml: the file does not exist");
+  ASSERT(TOML.LoadFile(".", doc, err) = TOML.CannotRead);
+  ASSERT(TOML.Explain(err) = ".: this is a directory, not a file");
+  ASSERT(TOML.LoadFile("a\0b", doc, err) = TOML.CannotRead);
+  ASSERT(TOML.Explain(err) = "a?b: this is not a valid file name");
+  TOML.Defaults(limits); limits.bytes := 12;
+  ASSERT(TOML.LoadFileWithin("good.toml", limits, doc, err) = TOML.Ok); limits.bytes := 11;
+  ASSERT(TOML.LoadFileWithin("good.toml", limits, doc, err) = TOML.TooLarge);
+  ASSERT(TOML.Explain(err) = "good.toml: the input is larger than the limit");
+  ASSERT((TOML.GetInt(doc, "port", port) = TOML.Ok) & (port = 9000));
+  ASSERT(Files.Remove("good.toml", why) = IO.Ok); ASSERT(Files.Remove("bad.toml", why) = IO.Ok)
+END FromFiles;
+
+PROCEDURE Names;
+VAR i: INTEGER;
+BEGIN
+  FOR i := TOML.Ok TO TOML.CannotRead DO ASSERT(TOML.Describe(i) # TOML.Describe(-1)) END;
+  FOR i := TOML.InvalidState TO TOML.CannotWrite DO ASSERT(TOML.Describe(i) # TOML.Describe(-1)) END;
+  FOR i := TOML.Map TO TOML.LocalTime DO ASSERT(TOML.KindName(i) # TOML.KindName(TOML.None)) END;
+  ASSERT(TOML.Quote("a-B_9") = "a-B_9"); ASSERT(TOML.Quote("") = "\"\""); ASSERT(TOML.Quote("a.b") = "\"a.b\"");
+  ASSERT(TOML.Quote("\"\\\n") = "\"\\\"\\\\\\u000a\"")
+END Names;
+
+(* ---- Writing ---- *)
+
+(* The text of the document, written with 2 spaces and with none. *)
+PROCEDURE Writes(text, lines, plain: STRING);
+VAR doc: TOML.Value;
+BEGIN
+  Good(text, doc);
+  IF (TOML.FormatIndented(doc, 2) # lines) OR (TOML.Format(doc) # plain) THEN ASSERT(Console.ErrorLine(TOML.FormatIndented(doc, 2) + "\n---\n" + TOML.Format(doc)) = 0) END;
+  ASSERT(TOML.FormatIndented(doc, 2) = lines); ASSERT(TOML.Format(doc) = plain);
+  Good(lines, doc); ASSERT(TOML.FormatIndented(doc, 2) = lines); Good(plain, doc); ASSERT(TOML.Format(doc) = plain)
+END Writes;
+
+PROCEDURE Formatted;
+VAR s: STRING; doc, part, none: TOML.Value;
+BEGIN
+  (* Values first, then tables. A table with nothing but tables has no line. *)
+  s := "name = \"demo\"\nlast = 1\n\n[server.tls]\nport = 0xFF\n\n[[routes]]\npath = \"/\"\n\n[routes.\"a.b\"]\nn = 1_000\n\n[[routes]]\n\n[empty]\n";
+  Writes("name = 'demo'\n[server]\n[server.tls]\nport=0xFF\n[[routes]]\npath='/'\n[routes.'a.b']\nn = 1_000\n[[routes]]\n[empty]\n", "name = \"demo\"\n\n[server.tls]\nport = 0xFF\n\n[[routes]]\npath = \"/\"\n\n[routes.\"a.b\"]\nn = 1_000\n\n[[routes]]\n\n[empty]\n",
+    "name = \"demo\"\n\n[server.tls]\nport = 0xFF\n\n[[routes]]\npath = \"/\"\n\n[routes.\"a.b\"]\nn = 1_000\n\n[[routes]]\n\n[empty]\n");
+  Good(s, doc); ASSERT(TOML.Remove(doc, "last") = TOML.Ok); ASSERT(TOML.SetInt(doc, "last", 1) = TOML.Ok); ASSERT(TOML.Format(doc) = s);
+  (* What the file has in brackets stays in them. *)
+  Writes("a={x=1,y={}}\nb=[{x=1},{}]\nc=[]\nd.e=1", "a = {x = 1, y = {}}\nb = [{x = 1}, {}]\nc = []\nd.e = 1\n", "a = {x = 1, y = {}}\nb = [{x = 1}, {}]\nc = []\nd.e = 1\n");
+  (* Texts of several lines, and quotes that must not end one. *)
+  Writes("a = '''\n\nx\ty\\\"\"\"\"\n\"'''", "a = \"\"\"\n\nx\\ty\\\\\"\\\"\\\"\\\"\n\\\"\"\"\"\n", "a = \"\\nx\\ty\\\\\\\"\\\"\\\"\\\"\\n\\\"\"\n");
+  Writes("a = \"\\r\\n\\u0085\\u202e\\u0000\\b\\f\"", "a = \"\"\"\n\\r\n\\u0085\\u202e\\u0000\\b\\f\"\"\"\n", "a = \"\\r\\n\\u0085\\u202e\\u0000\\b\\f\"\n");
+  (* Words, dates and times as they are in the file. *)
+  s := "a = [+1.10, -inf, +nan, 0b11, 1e6, 1979-05-27 07:32:00.1200-07:00, 07:32:00, true]\n"; Writes(s, s, s);
+  (* An array of 100 bytes is on one line, and a longer one is not. *)
+  s := "\"" + Repeated("x", 92) + "\""; Writes("a = [" + s + ", 12]", "a = [" + s + ", 12]\n", "a = [" + s + ", 12]\n");
+  Writes("a = [" + s + ", 123]", "a = [\n  " + s + ",\n  123,\n]\n", "a = [" + s + ", 123]\n");
+  (* A value that is no table. *)
+  Good("a = [1, {b = \"x\\ny\"}]", doc); ASSERT(TOML.Get(doc, "a", part) = TOML.Ok); ASSERT(TOML.Format(part) = "[1, {b = \"x\\ny\"}]");
+  ASSERT((TOML.Format(none) = "") & (LEN(TOML.FormatBytes(none, 2)) = 0));
+  (* As deep as can be read. *)
+  ASSERT(TOML.SetInt(none, Repeated("[0]", 1000), 1) = TOML.Ok); ASSERT(LEN(TOML.Format(none)) = 2001);
+  ASSERT(TOML.Set(none, "[0]", none) = TOML.TooLarge); ASSERT(LEN(TOML.Format(none)) = 2001)
+END Formatted;
+
+PROCEDURE Dates;
+VAR b: TOML.Builder; t, u: TOML.DateTime; doc: TOML.Value; s: STRING; err: TOML.Error; i: INTEGER;
+
+  PROCEDURE Is(want: STRING);
+  BEGIN
+    ASSERT(TOML.SetDateTime(doc, "t", t) = TOML.Ok); ASSERT(TOML.GetSource(doc, "t", s) = TOML.Ok); ASSERT(s = want);
+    ASSERT((TOML.GetDateTime(doc, "t", u) = TOML.Ok) & (u.kind = t.kind) & (u.year = t.year) & (u.month = t.month) & (u.day = t.day) &
+           (u.hour = t.hour) & (u.minute = t.minute) & (u.second = t.second) & (u.nanos = t.nanos) & (u.offsetMinutes = t.offsetMinutes) & (u.offsetUnknown = t.offsetUnknown));
+    TOML.BeginMap(b); TOML.PutDateTime(b, "t", t); TOML.EndMap(b); ASSERT(TOML.Finish(b, s, err) = TOML.Ok); ASSERT(s = "t = " + want + "\n")
+  END Is;
+
+BEGIN
+  t.kind := TOML.OffsetDateTime; t.year := 987; t.month := 2; t.day := 3; t.hour := 4; t.minute := 5; t.second := 6; Is("0987-02-03T04:05:06Z");
+  t.nanos := 120000; t.offsetMinutes := -90; Is("0987-02-03T04:05:06.00012-01:30"); t.nanos := 1; t.offsetMinutes := 1439; Is("0987-02-03T04:05:06.000000001+23:59");
+  t.offsetMinutes := 0; t.offsetUnknown := TRUE; Is("0987-02-03T04:05:06.000000001-00:00"); t.offsetUnknown := FALSE; t.kind := TOML.LocalDateTime; Is("0987-02-03T04:05:06.000000001");
+  t.hour := 0; t.minute := 0; t.second := 0; t.nanos := 0; t.kind := TOML.LocalDate; Is("0987-02-03");
+  t.kind := TOML.LocalTime; t.year := 0; t.month := 0; t.day := 0; t.hour := 23; Is("23:00:00");
+  FOR i := 0 TO 10 DO
+    u := t; u.kind := TOML.OffsetDateTime; u.year := 2026; u.month := 2; u.day := 28;
+    CASE i OF
+      0: u.day := 29 | 1: u.month := 13 | 2: u.year := 10000 | 3: u.hour := 24 | 4: u.minute := -1 | 5: u.second := 60 | 6: u.nanos := 1000000000
+    | 7: u.offsetMinutes := 1440 | 8: u.kind := TOML.String | 9: u.year := -1 | 10: u.offsetMinutes := 60; u.offsetUnknown := TRUE
+    END;
+    ASSERT(TOML.SetDateTime(doc, "t", u) = TOML.InvalidValue); ASSERT((TOML.GetSource(doc, "t", s) = TOML.Ok) & (s = "23:00:00"));
+    TOML.AddDateTime(b, u); ASSERT(TOML.FinishValue(b, doc, err) = TOML.InvalidValue)
+  END;
+  (* No table, no file. *)
+  TOML.AddInt(b, 1); s := "kept"; ASSERT((TOML.Finish(b, s, err) = TOML.WrongType) & (s = "kept"));
+  TOML.AddInt(b, 1); ASSERT(TOML.FinishValue(b, doc, err) = TOML.Ok); ASSERT(TOML.SaveFile("none.toml", doc, err) = TOML.WrongType);
+  ASSERT(TOML.Explain(err) = "none.toml: only a table can be a TOML file");
+  TOML.AddNumber(b, "9223372036854775808"); ASSERT(TOML.FinishValue(b, doc, err) = TOML.Overflow);
+  TOML.AddNumber(b, "true"); ASSERT(TOML.FinishValue(b, doc, err) = TOML.Syntax); TOML.AddNumber(b, "1 "); ASSERT(TOML.FinishValue(b, doc, err) = TOML.Syntax);
+  TOML.AddNumber(b, "2026-01-01"); ASSERT(TOML.FinishValue(b, doc, err) = TOML.Syntax); TOML.AddNumber(b, "-inf"); ASSERT(TOML.FinishValue(b, doc, err) = TOML.Ok)
+END Dates;
+
+(* What dotted keys made is written with them, also in braces and with tables below it. *)
+PROCEDURE Dots;
+VAR doc, v: TOML.Value; b: TOML.Builder; err: TOML.Error; s: STRING;
+BEGIN
+  s := "a.b = 1\nc = 2\na.d.\"e f\" = 3\n"; Writes(s, "a.b = 1\na.d.\"e f\" = 3\nc = 2\n", "a.b = 1\na.d.\"e f\" = 3\nc = 2\n");
+  s := "[t]\na.b = {c.d = 1, c.e = {}, f = 2}\n\n[t.a.x]\ny.z = 1\n\n[[t.a.w]]\nv.u = 1\n\n[t.a.w.r]\ns = 1\n\n[[t.a.w]]\n\n[t.h]\n"; Writes(s, s, s);
+  (* The tables below a dotted one stand before the others of its table, as they are met there again. *)
+  Writes("[t.h]\n[t.d.s]\n[t]\nd.x = 1\n", "[t]\nd.x = 1\n\n[t.d.s]\n\n[t.h]\n", "[t]\nd.x = 1\n\n[t.d.s]\n\n[t.h]\n");
+  Good("[t]\na.b = 1\na.c.d = 2\n[t.a.e]\n", doc); ASSERT(TOML.Remove(doc, "t.a.b") = TOML.Ok); ASSERT(TOML.Format(doc) = "[t]\na.c.d = 2\n\n[t.a.e]\n");
+  ASSERT(TOML.Remove(doc, "t.a.c.d") = TOML.Ok); ASSERT(TOML.Format(doc) = "[t.a.c]\n\n[t.a.e]\n");
+  ASSERT(TOML.Remove(doc, "t.a.c") = TOML.Ok); ASSERT(TOML.Format(doc) = "[t.a.e]\n"); ASSERT(TOML.Remove(doc, "t.a.e") = TOML.Ok); ASSERT(TOML.Format(doc) = "[t.a]\n");
+  (* In a new place it is a table like any other. *)
+  Good("a.b.c = 1\na.b.d.e = 2", doc); ASSERT(TOML.Get(doc, "a.b", v) = TOML.Ok); ASSERT(TOML.Format(v) = "c = 1\nd.e = 2\n");
+  ASSERT(TOML.Set(doc, "x", v) = TOML.Ok); ASSERT(TOML.Format(doc) = "a.b.c = 1\na.b.d.e = 2\n\n[x]\nc = 1\nd.e = 2\n");
+  ASSERT(TOML.SetInt(doc, "a.b.f.g", 3) = TOML.Ok); ASSERT(TOML.Format(doc) = "a.b.c = 1\na.b.d.e = 2\n\n[a.b.f]\ng = 3\n\n[x]\nc = 1\nd.e = 2\n");
+  Good("a.b.c = 1", v); TOML.BeginMap(b); TOML.PutValue(b, "k", v); TOML.EndMap(b); ASSERT(TOML.Finish(b, s, err) = TOML.Ok); ASSERT(s = "[k]\na.b.c = 1\n")
+END Dots;
+
+(* A new table has a header if its path has at most 100 bytes. *)
+PROCEDURE NewTables;
+VAR doc: TOML.Value; b: TOML.Builder; err: TOML.Error; s, long: STRING;
+BEGIN
+  long := Repeated("k", 98); TOML.BeginMap(b); TOML.AddKey(b, long); TOML.BeginMap(b); TOML.AddKey(b, "t"); TOML.BeginMap(b); TOML.EndMap(b);
+  TOML.AddKey(b, "uu"); TOML.BeginArray(b); TOML.BeginMap(b); TOML.PutInt(b, "x", 1); TOML.EndMap(b); TOML.EndArray(b);
+  TOML.EndMap(b); TOML.EndMap(b); ASSERT(TOML.FinishValue(b, doc, err) = TOML.Ok);
+  ASSERT(TOML.Format(doc) = "[" + long + "]\nuu = [{x = 1}]\n\n[" + long + ".t]\n");
+  Good("[" + long + "kk.t]\n", doc); s := "[" + long + "kk.t]\n\n[" + long + "kk.t.y]\n"; Good(s, doc); ASSERT(TOML.Format(doc) = "[" + long + "kk.t.y]\n");
+  Good("n = 0\n[[a]]", doc); ASSERT(TOML.SetInt(doc, "a[0].u." + long + ".x", 1) = TOML.Ok); ASSERT(TOML.Format(doc) = "n = 0\n\n[[a]]\n\n[a.u]\n" + long + " = {x = 1}\n");
+  ASSERT(TOML.Remove(doc, "a[0].u") = TOML.Ok); ASSERT(TOML.SetInt(doc, "a[0]." + long + ".x", 1) = TOML.Ok); ASSERT(TOML.Format(doc) = "n = 0\n\n[[a]]\n\n[a." + long + "]\nx = 1\n")
+END NewTables;
+
+(* The text that is written has at most so many times the bytes of what was read or given, for names of any length. *)
+PROCEDURE Grows(doc: TOML.Value; given, times: INTEGER);
+VAR again: TOML.Value; err: TOML.Error; limits: TOML.Limits; text: BYTES;
+BEGIN
+  text := TOML.FormatBytes(doc, 2); ASSERT(LEN(text) <= times * given);
+  TOML.Defaults(limits); limits.depth := TOML.MaxDepth;
+  ASSERT(TOML.ParseBytesWithin(text, limits, again, err) = TOML.Ok); ASSERT(TOML.FormatBytes(again, 2) = text)
+END Grows;
+
+PROCEDURE Growth;
+CONST Forms = 15;
+VAR doc, part, new, none: TOML.Value; b: TOML.Builder; err: TOML.Error; limits: TOML.Limits; form, step, n, i, given: INTEGER; name, text, s: STRING; data: BYTES;
+BEGIN
+  TOML.Defaults(limits); limits.depth := TOML.MaxDepth;
+  FOR form := 1 TO Forms DO
+    n := 125;
+    FOR step := 1 TO 3 DO
+      n := 2 * n; name := Repeated("n", 8 * n); text := ""; s := "";
+      FOR i := 1 TO n DO
+        s := "t" + Text.FromInt(i);
+        CASE form OF
+          1, 2, 3: text := text + (s + ".x=1\n")
+        | 4, 5: text := text + (s + ".x=1,")
+        | 6: text := text + "{},"
+        | 7: text := text + (s + "={x=1}\n")
+        | 8: text := text + ("[" + s + "]\nx=1\n")
+        | 9: text := text + "[[a]]\n"
+        | 10, 11, 12: IF i <= 900 THEN text := text + "a." END
+        | 13: text := text + ("\"" + s + "\u{85}\"='\\\u{85}\"'\n")
+        | 14: IF i <= 900 THEN text := text + "{a=" END
+        | 15: text := text + ("a." + s + "=1\n")
+        END
+      END;
+      CASE form OF
+        1, 7, 13: text := "[" + name + "]\n" + text
+      | 2: text := "[[" + name + "]]\n" + text
+      | 3: text := "[x." + name + ".t0.y]\n[x." + name + "]\n" + text
+      | 4: text := name + "={" + text + "}"
+      | 5: text := name + "=[{" + text + "}]"
+      | 6: text := name + "=[" + text + "]"
+      | 8, 9, 15:
+      | 10: text := "[" + name + "]\n" + text + "a=1\n" + text + "b=1"
+      | 11: text := "[" + name + "." + text + "a]\nx=1\n[[" + name + "." + text + "b]]"
+      | 12: text := name + "={" + text + "a=1," + text + "b.c={}}"
+      | 14: text := name + "=" + text + "1" + Repeated("}", Text.Count(text, "="))
+      END;
+      data := Text.Encode(text); given := LEN(data) + LEN(name) + 20;
+      IF TOML.ParseBytesWithin(data, limits, doc, err) # TOML.Ok THEN ASSERT(Console.ErrorLine("form " + Text.FromInt(form) + ": " + TOML.Explain(err)) = 0) END; ASSERT(err.code = TOML.Ok); Grows(doc, LEN(data), 3);
+
+      (* given to a builder, below a long name and as it is *)
+      TOML.BeginMap(b); TOML.PutValue(b, name, doc); TOML.EndMap(b); ASSERT(TOML.FinishValue(b, new, err) = TOML.Ok); Grows(new, given, 3);
+      TOML.AddValue(b, doc); ASSERT(TOML.FinishValue(b, new, err) = TOML.Ok); Grows(new, given, 4);
+      (* the whole and each part, in another document below a long name *)
+      new := none; ASSERT(TOML.Set(new, name + "z", doc) = TOML.Ok); Grows(new, given, 3);
+      i := 0; WHILE (i < 3) & TOML.Next(doc, i, part) DO ASSERT(TOML.Set(new, name + "z", part) = TOML.Ok); Grows(new, given, 3) END
+    END
+  END;
+  (* The most that headers can add: 36 bytes for each that was given. *)
+  text := ""; FOR i := 1 TO 1000 DO text := text + "{}," END; name := Repeated("n", 100); text := name + "=[" + text + "]"; Good(text, doc);
+  TOML.AddValue(b, doc); ASSERT(TOML.FinishValue(b, new, err) = TOML.Ok); Grows(new, LEN(text), 36);
+  TOML.BeginMap(b); TOML.PutValue(b, Repeated("\u{85}", 50), doc); TOML.EndMap(b); ASSERT(TOML.FinishValue(b, new, err) = TOML.Ok); Grows(new, LEN(text) + 100, 3)
+END Growth;
+
+(* Keys that are the same for a long way, keys that begin each other, with zeros,
+   and with escapes. They are found in any order, and by a path with escapes. *)
+PROCEDURE Keys;
+CONST Long = "0123456789abcdef";
+VAR doc, v: TOML.Value; b: TOML.Builder; err: TOML.Error; i, n, k: INTEGER; text: STRING;
+BEGIN
+  Good("abcdefg = 1\nabcdefgh = 2\nabcdefgi = 3\nabcdef = 4\n\"abcdef\\u0000\" = 5\n\"abcdef\\u0000\\u0000\" = 6\n\"a\\x62cdefgj\" = 7\n\u{27}\u{e9}\u{e9}\u{e9}\u{e9}x\u{27} = 8\n\"\\u00e9\u{e9}\u{e9}\u{e9}y\" = 9", doc);
+  i := 0; WHILE TOML.Next(doc, i, v) DO ASSERT((TOML.GetInt(v, "", n) = TOML.Ok) & (n = i)); ASSERT((TOML.GetInt(doc, TOML.Path(v), n) = TOML.Ok) & (n = i)) END; ASSERT(i = 9);
+  ASSERT((TOML.GetInt(doc, "\"abcdefg\\x6a\"", n) = TOML.Ok) & (n = 7)); ASSERT(TOML.GetInt(doc, "abcdefgk", n) = TOML.Missing);
+  Says("abcdefgh = 2\n\"abcdefg\\u0068\" = 3", TOML.Duplicate, "line 2, column 1: the key abcdefgh is already defined on line 1");
+  Says("\"abcdefg\\u0068\" = 3\nabcdefgh = 2", TOML.Duplicate, "line 2, column 1: the key abcdefgh is already defined on line 1");
+  text := ""; FOR i := 0 TO 999 DO text := text + (Long + Text.FromInt(i * 7919 MOD 1000) + " = " + Text.FromInt(i) + "\n") END;
+  Good(text, doc); ASSERT(TOML.Format(doc) = text);
+  FOR i := 0 TO 999 DO ASSERT((TOML.GetInt(doc, Long + Text.FromInt(i * 7919 MOD 1000), n) = TOML.Ok) & (n = i)) END;
+  TOML.BeginMap(b); FOR i := 999 TO 0 BY -1 DO TOML.PutInt(b, Long + Text.FromInt(i), i) END; TOML.EndMap(b); ASSERT(TOML.FinishValue(b, doc, err) = TOML.Ok);
+  FOR i := 0 TO 999 DO ASSERT((TOML.GetInt(doc, Long + Text.FromInt(i), k) = TOML.Ok) & (k = i)) END;
+  (* In order, and in the opposite order: a search tree without balance would be as deep as there are keys, and end the stack. *)
+  text := ""; FOR i := 100000 TO 129999 DO text := text + (Text.FromInt(i) + " = 1\n") END; Good(text, doc); ASSERT(TOML.GetInt(doc, "129999", k) = TOML.Ok);
+  text := ""; FOR i := 129999 TO 100000 BY -1 DO text := text + (Text.FromInt(i) + " = 1\n") END; Good(text, doc); ASSERT(TOML.GetInt(doc, "129999", k) = TOML.Ok)
+END Keys;
+
+(* Many changes of one document: what is no longer in it leaves it, and every
+   other value stays. *)
+PROCEDURE Often;
+VAR doc: TOML.Value; i: INTEGER; want: STRING;
+BEGIN
+  Good("# " + Repeated("note ", 1000) + "\n\"\\u0061 b\" = \"x\\ty\"\nd = 08:30\n[t]\nn = 0\ns = ''", doc);
+  FOR i := 1 TO 700 DO
+    ASSERT(TOML.SetInt(doc, "t.n", i) = TOML.Ok); ASSERT(TOML.SetText(doc, "t.s", Repeated("z", i MOD 50)) = TOML.Ok);
+    ASSERT(TOML.SetBool(doc, "u.'new " + Text.FromInt(i MOD 3) + "'", ODD(i)) = TOML.Ok); IF i MOD 5 = 0 THEN ASSERT(TOML.Remove(doc, "u") = TOML.Ok) END
+  END;
+  want := "\"a b\" = \"x\\ty\"\nd = 08:30:00\n\n[t]\nn = 700\ns = \"\"\n";
+  ASSERT(TOML.Format(doc) = want)
+END Often;
+
+(* A builder names the call, the place and the key. *)
+PROCEDURE Mistakes;
+VAR b: TOML.Builder; doc: TOML.Value; none: TOML.Value; err: TOML.Error; s: STRING; t: TOML.DateTime; i: INTEGER;
+
+  PROCEDURE Is(status, call: INTEGER; path, sentence: STRING);
+  VAR got: INTEGER;
+  BEGIN
+    err.name := "old"; err.line := 7; s := "kept"; got := TOML.Finish(b, s, err);
+    IF TOML.Explain(err) # sentence THEN ASSERT(Console.ErrorLine(TOML.Explain(err)) = 0) END;
+    ASSERT((got = status) & (err.code = status) & (s = "kept")); ASSERT(err.call = call); ASSERT(err.path = path);
+    ASSERT(sentence = TOML.Explain(err)); ASSERT((err.name = "") & (err.line = 0) & (err.offset = -1) & (err.firstLine = 0))
+  END Is;
+
+BEGIN
+  Is(TOML.InvalidState, 1, "", "call 1: nothing was added");
+  TOML.BeginMap(b); TOML.AddKey(b, "users"); TOML.BeginArray(b); TOML.BeginMap(b); TOML.PutInt(b, "a.b", 1); TOML.AddInt(b, 2); TOML.EndArray(b);
+  Is(TOML.InvalidState, 6, "users[0]", "call 6, in users[0]: a value in a table needs a key before it");
+  TOML.BeginMap(b); TOML.AddKey(b, "users"); TOML.BeginArray(b); TOML.BeginMap(b); TOML.PutInt(b, "a", 1); TOML.EndMap(b); TOML.EndMap(b);
+  Is(TOML.InvalidState, 7, "users", "call 7, in users: there is no table to end here");
+  TOML.BeginMap(b); TOML.PutInt(b, "a", 1); TOML.AddKey(b, "x.y"); TOML.BeginMap(b); TOML.AddKey(b, "z"); TOML.AddKey(b, "w");
+  Is(TOML.InvalidState, 6, "\"x.y\"", "call 6, in \"x.y\": the key before this has no value");
+  TOML.BeginMap(b); TOML.AddKey(b, "a"); TOML.EndMap(b); Is(TOML.InvalidState, 3, "", "call 3: the key before this has no value");
+  TOML.BeginMap(b); TOML.EndArray(b); Is(TOML.InvalidState, 2, "", "call 2: there is no array to end here");
+  TOML.EndMap(b); Is(TOML.InvalidState, 1, "", "call 1: there is no table to end here");
+  TOML.PutInt(b, "a", 1); Is(TOML.InvalidState, 1, "", "call 1: a key belongs only in a table");
+  TOML.BeginMap(b); TOML.EndMap(b); TOML.PutInt(b, "a", 1); Is(TOML.InvalidState, 3, "", "call 3: the document is already complete");
+  TOML.BeginMap(b); TOML.EndMap(b); TOML.AddBool(b, TRUE); Is(TOML.InvalidState, 3, "", "call 3: the document is already complete");
+  TOML.BeginMap(b); TOML.AddKey(b, "a"); TOML.BeginArray(b); TOML.EndArray(b); TOML.AddKey(b, "l"); TOML.BeginArray(b); TOML.AddInt(b, 1);
+  Is(TOML.InvalidState, 8, "l", "call 8, in l: a table or an array is not ended");
+  TOML.BeginMap(b); TOML.AddKey(b, "a"); Is(TOML.InvalidState, 3, "", "call 3: the key before this has no value");
+  TOML.BeginMap(b); TOML.PutValue(b, "a", none); Is(TOML.InvalidState, 2, "", "call 2: nothing was read into this value");
+  TOML.BeginMap(b); TOML.PutNumber(b, "a", "one"); Is(TOML.Syntax, 2, "", "call 2: expected a number, or quotes around a text");
+  TOML.BeginMap(b); TOML.PutNumber(b, "a", "007"); Is(TOML.Syntax, 2, "", "call 2: expected a number without a leading zero");
+  TOML.BeginMap(b); TOML.PutNumber(b, "a", "9223372036854775808"); Is(TOML.Overflow, 2, "", "call 2: an integer must fit in 64 bits");
+  TOML.BeginMap(b); t.kind := TOML.LocalDate; TOML.PutDateTime(b, "a", t); Is(TOML.InvalidValue, 2, "", "call 2: expected a date and a time that exist");
+  (* The first mistake counts, and a key that was there twice before it. *)
+  TOML.BeginMap(b); TOML.AddInt(b, 1); TOML.EndArray(b); Is(TOML.InvalidState, 2, "", "call 2: a value in a table needs a key before it");
+  TOML.BeginMap(b); TOML.AddKey(b, "t"); TOML.BeginMap(b); TOML.PutInt(b, "a", 1); TOML.PutInt(b, "a", 2); TOML.EndMap(b); TOML.EndMap(b);
+  Is(TOML.Duplicate, 0, "", "the key t.a is there twice"); TOML.BeginMap(b); TOML.PutInt(b, "a", 1); TOML.PutInt(b, "a", 2); TOML.AddInt(b, 1);
+  Is(TOML.Duplicate, 0, "", "the key a is there twice");
+  TOML.AddInt(b, 1); Is(TOML.WrongType, 0, "", "only a table can be a TOML file");
+  FOR i := 0 TO TOML.MaxDepth DO TOML.BeginArray(b) END; TOML.AddInt(b, 1); FOR i := 0 TO TOML.MaxDepth DO TOML.EndArray(b) END;
+  Is(TOML.TooLarge, 0, "", "this is nested deeper than the limit");
+  FOR i := 0 TO TOML.MaxDepth + 1 DO TOML.BeginArray(b) END; ASSERT(TOML.FinishValue(b, doc, err) = TOML.TooLarge); ASSERT(err.call = TOML.MaxDepth + 2);
+  (* The kind says which parts of a date are written. *)
+  t.kind := TOML.LocalDate; t.year := 2026; t.month := 1; t.day := 31; t.hour := 25; t.offsetMinutes := 9999; t.offsetUnknown := TRUE;
+  TOML.AddDateTime(b, t); ASSERT((TOML.FinishValue(b, doc, err) = TOML.Ok) & (TOML.Format(doc) = "2026-01-31") & (err.code = TOML.Ok) & (err.call = 0))
+END Mistakes;
+
+(* What the other tests would not notice if it went wrong. *)
+PROCEDURE Corners;
+VAR doc, v, copy: TOML.Value; b: TOML.Builder; err: TOML.Error; i, n, c: INTEGER; s, long: STRING; t: TOML.DateTime;
+
+  (* The number of the call that begins the second value. *)
+  PROCEDURE Counts;
+  BEGIN TOML.AddKey(b, "x"); TOML.EndMap(b); ASSERT(TOML.FinishValue(b, doc, err) = TOML.InvalidState); ASSERT(err.call = 4); TOML.BeginMap(b)
+  END Counts;
+
+BEGIN
+  Good("a = 1\nb = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]", doc); ASSERT((TOML.GetInt(doc, "b[11]", n) = TOML.Ok) & (n = 11));
+  ASSERT(TOML.Get(doc, "missing.a", v) = TOML.Missing); ASSERT(TOML.Get(doc, "a.b.b", v) = TOML.WrongType);
+  FOR i := 0 TO 23 DO   (* The last and the first of each group that could break or disguise a line. *)
+    CASE i OF 0: c := 31 | 1: c := 32 | 2: c := 126 | 3: c := 127 | 4: c := 159 | 5: c := 160 | 6: c := 61BH | 7: c := 61CH | 8: c := 61DH
+    | 9: c := 200DH | 10: c := 200EH | 11: c := 200FH | 12: c := 2010H | 13: c := 2027H | 14: c := 2028H | 15: c := 202EH | 16: c := 202FH
+    | 17: c := 2065H | 18: c := 2066H | 19: c := 2069H | 20: c := 206AH | 21: c := 0FEFEH | 22: c := 0FEFFH | 23: c := 0FF00H END;
+    s := TOML.Quote(STR(CHR(c)));
+    IF i IN {0, 3, 4, 7, 10, 11, 14, 15, 18, 19, 22} THEN ASSERT(LEN(s) = 8) ELSE ASSERT(s = "\"" + STR(CHR(c)) + "\"") END
+  END;
+  long := Repeated("0123456789", 20); Says(long + " = 1\n" + long + " = 2", TOML.Duplicate, "line 2, column 1: the key " + long + " is already defined on line 1");
+  Says(long + "z = 1\n" + long + "z = 2", TOML.Duplicate, "line 2, column 1: the key " + long + "... is already defined on line 1");
+
+  (* Each call counts, and each once. *)
+  TOML.BeginMap(b);
+  TOML.PutInt(b, "a", 1); Counts; TOML.PutReal(b, "a", 1.5); Counts; TOML.PutBool(b, "a", TRUE); Counts; TOML.PutText(b, "a", "b"); Counts;
+  TOML.PutNumber(b, "a", "1"); Counts; TOML.PutValue(b, "a", v); TOML.EndMap(b); ASSERT(TOML.FinishValue(b, doc, err) = TOML.InvalidState); ASSERT(err.call = 2);
+  Good("a = 1", v); TOML.BeginMap(b); TOML.PutValue(b, "a", v); Counts; t.kind := TOML.LocalTime; TOML.PutDateTime(b, "a", t); Counts; TOML.EndMap(b);
+  ASSERT(TOML.FinishValue(b, doc, err) = TOML.Ok);
+  TOML.BeginArray(b); TOML.AddInt(b, 1); TOML.AddReal(b, 1.5); TOML.AddBool(b, TRUE); TOML.AddText(b, "x"); TOML.AddNumber(b, "2"); TOML.AddValue(b, v); TOML.AddDateTime(b, t);
+  TOML.EndArray(b); TOML.AddInt(b, 1); ASSERT((TOML.FinishValue(b, doc, err) = TOML.InvalidState) & (err.call = 10));
+
+  (* A table that is built has a header, and one in braces stays in braces after a change. *)
+  TOML.BeginMap(b); TOML.PutText(b, "title", "demo"); TOML.AddKey(b, "server"); TOML.BeginMap(b); TOML.PutInt(b, "port", 8080); TOML.EndMap(b);
+  TOML.AddKey(b, "routes"); TOML.BeginArray(b); TOML.BeginMap(b); TOML.PutText(b, "path", "/"); TOML.EndMap(b); TOML.EndArray(b); TOML.EndMap(b);
+  ASSERT(TOML.Finish(b, s, err) = TOML.Ok); ASSERT(s = "title = \"demo\"\n\n[server]\nport = 8080\n\n[[routes]]\npath = \"/\"\n");
+  doc := copy; ASSERT((TOML.SetInt(doc, "list[0].a", 5) = TOML.Ok) & (TOML.Format(doc) = "[[list]]\na = 5\n")); ASSERT((TOML.Line(doc) = 0) & (TOML.Column(doc) = 0));
+  Good("a = {b = 1}\nc = [{d = 1}]", doc); copy := doc;
+  ASSERT((TOML.SetInt(doc, "a.b", 2) = TOML.Ok) & (TOML.Format(doc) = "a = {b = 2}\nc = [{d = 1}]\n"));
+  ASSERT((TOML.SetInt(doc, "x.'y y'.zzz", 3) = TOML.Ok) & (TOML.Format(doc) = "a = {b = 2}\nc = [{d = 1}]\n\n[x.\"y y\"]\nzzz = 3\n"));
+  ASSERT(TOML.Format(copy) = "a = {b = 1}\nc = [{d = 1}]\n")
+END Corners;
+
+PROCEDURE main(): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  Secrets; Messages; Clashes; EveryByte; Moments; Places; Mark; Paths; Reals; Limits; Long; FromFiles; Names; Formatted; Growth; Dots; NewTables; Dates; Mistakes; Newer; Keys; Often; Corners; NoStart;
+  FOR i := 505 TO 520 DO Broken(i) END
+RETURN 0
+END main;
+END Main.

@@ -1,0 +1,248 @@
+MODULE TOML;
+(* The tree of nodes that a document is read into, and how it becomes a Value.
+   No node has a copy of its key or its text: it says where they are. *)
+IMPORT Bytes, Math;
+
+CONST
+  (* A document is its nodes, NodeSize bytes each in little-endian fields, and
+     a text in UTF-8 in which all keys and texts are: the source, and after it
+     those that are not in it in one piece, because they had escapes. Node 0 is
+     the top table. The children of a node follow each other, in the order of the
+     file. *)
+  FieldSize = 4;                 (* LIMITS.md#one-gibibyte *)
+  NodeSize = 15 * FieldSize;     (* LIMITS.md#one-gibibyte *)
+  KindAt = 0;                    (* Plus InBrackets for a table or an array that is written in one value, or ByDots for a table
+                                    that dotted keys made. *)
+  ParentAt = 4; LineAt = 8; ColumnAt = 12;
+  KeyAt = 16; KeySize = 20;
+  LeftAt = 24; RightAt = 28;     (* Smaller and larger keys of the same table, 0 for none. *)
+  FirstAt = 32;                  (* First child, or start of the text, for a number or a date as the file has it. *)
+  CountAt = 36;                  (* Children, or bytes of text. *)
+  RootAt = 40;                   (* The child to start a search at. *)
+  NumberAt = 44;                 (* Eight bytes: integer, bits of a float, truth, packed date and time. *)
+  NanosAt = 52; OffsetAt = 56;   (* Nanoseconds, and offsetMinutes + ZoneBias, or 0 for offsetUnknown. *)
+  InBrackets = 256;              (* More than any kind. LIMITS.md#layout-of-a-node *)
+  ByDots = 512;                  (* LIMITS.md#layout-of-a-node *)
+  Prefixed = 7;                  (* Bytes of a key in one INTEGER, without its sign. LIMITS.md#layout-of-a-node *)
+  ZoneBias = 1440;               (* LIMITS.md#layout-of-a-node *)
+
+  (* Bits of floats that have no literal. *)
+  Infinity = 9218868437227405312; NegativeInfinity = -4503599627370496;
+  NotANumber = 9221120237041090560; NegativeNotANumber = -2251799813685248;
+
+TYPE
+  Node = POINTER TO NodeRecord;
+  NodeRecord = RECORD
+    kind, state, line, column, depth, count: INTEGER;
+    number, nanos, offset: INTEGER;
+    key, text: Bytes.Range;                    (* In the text of the parser. *)
+    prefix: INTEGER;                           (* The first bytes of the key. *)
+    parent, first, last, next: Node;
+    root, left, right: Node; level: INTEGER;   (* An AA tree of the children by key. *)
+    older: Node;                               (* All nodes, to free them. *)
+    place: INTEGER; queue: Node                (* The numbering of Freeze. *)
+  END;
+
+(* A byte of the text of p: of the source, or of what came after it. *)
+PROCEDURE ByteAt(p: Parser; at: INTEGER): INTEGER;
+VAR b: INTEGER;
+BEGIN
+  IF at < LEN(p.src) THEN b := p.src[at]
+  ELSE
+    DEC(at, LEN(p.src));
+    IF at < LEN(p.extra.done) THEN b := p.extra.done[at] ELSE b := p.extra.block[at - LEN(p.extra.done)] END
+  END
+RETURN b
+END ByteAt;
+
+(* The first bytes of a key as one number, in the same order as the keys. Few
+   comparisons need more. *)
+PROCEDURE PrefixOf(p: Parser; key: Bytes.Range): INTEGER;
+VAR i, x: INTEGER;
+BEGIN
+  x := 0; FOR i := 0 TO Prefixed - 1 DO x := 256 * x; IF i < key.count THEN INC(x, ByteAt(p, key.start + i)) END END
+RETURN x
+END PrefixOf;
+
+(* Below 0, 0 or above 0, as key is before, equal to or after the one of n. *)
+PROCEDURE Order(p: Parser; key: Bytes.Range; prefix: INTEGER; n: Node): INTEGER;
+VAR order, i, count: INTEGER;
+BEGIN
+  order := prefix - n.prefix;
+  IF order = 0 THEN
+    count := Math.Min(key.count, n.key.count); i := Prefixed;
+    WHILE (order = 0) & (i < count) DO order := ByteAt(p, key.start + i) - ByteAt(p, n.key.start + i); INC(i) END;
+    IF order = 0 THEN order := key.count - n.key.count END
+  END
+RETURN order
+END Order;
+
+PROCEDURE Find(p: Parser; table: Node; key: Bytes.Range): Node;
+VAR n: Node; prefix, order: INTEGER;
+BEGIN
+  n := table.root; order := 1; IF n # NIL THEN prefix := PrefixOf(p, key) END;
+  WHILE (n # NIL) & (order # 0) DO
+    order := Order(p, key, prefix, n); IF order < 0 THEN n := n.left ELSIF order > 0 THEN n := n.right END
+  END
+RETURN n
+END Find;
+
+(* The balance keeps a search short for any order of keys, so that a hostile
+   file cannot make it slow. *)
+PROCEDURE Insert(p: Parser; VAR t: Node; n: Node);
+VAR other: Node;
+BEGIN
+  IF t = NIL THEN t := n; n.level := 1
+  ELSE
+    IF Order(p, n.key, n.prefix, t) < 0 THEN Insert(p, t.left, n) ELSE Insert(p, t.right, n) END;
+    IF (t.left # NIL) & (t.left.level = t.level) THEN
+      other := t.left; t.left := other.right; other.right := t; t := other
+    END;
+    IF (t.right # NIL) & (t.right.right # NIL) & (t.right.right.level = t.level) THEN
+      other := t.right; t.right := other.left; other.left := t; t := other; INC(t.level)
+    END
+  END
+END Insert;
+
+(* A new last child of parent, or the top table without one. NIL on failure. *)
+PROCEDURE Add(VAR p: Parser; parent: Node; at: INTEGER): Node;
+VAR n: Node; depth: INTEGER;
+BEGIN
+  depth := 0; IF parent # NIL THEN depth := parent.depth + 1 END;
+  IF depth > p.limits.depth THEN Fail(p, TooLarge, TooDeep, at)
+  ELSIF (parent # NIL) & (p.entries = p.limits.entries) THEN Fail(p, TooLarge, ManyEntries, at)
+  ELSE
+    NEW(n);
+    IF n = NIL THEN Fail(p, NoSpace, NoReason, at)
+    ELSE
+      n.older := p.newest; p.newest := n; n.depth := depth; n.parent := parent;
+      Locate(p, at); n.line := p.line; n.column := p.column;
+      IF parent # NIL THEN
+        INC(p.entries); INC(parent.count);
+        IF parent.last = NIL THEN parent.first := n ELSE parent.last.next := n END;
+        parent.last := n
+      END
+    END
+  END
+RETURN n
+END Add;
+
+PROCEDURE AddNamed(VAR p: Parser; parent: Node; name: Bytes.Range; at: INTEGER): Node;
+VAR n: Node;
+BEGIN
+  n := Add(p, parent, at);
+  IF n # NIL THEN n.key := name; n.prefix := PrefixOf(p, name); Insert(p, parent.root, n) END
+RETURN n
+END AddNamed;
+
+PROCEDURE AddTable(VAR p: Parser; parent: Node; name: Bytes.Range; at, state: INTEGER): Node;
+VAR n: Node;
+BEGIN
+  n := AddNamed(p, parent, name, at);
+  IF n # NIL THEN n.kind := Map; n.state := state END
+RETURN n
+END AddTable;
+
+PROCEDURE Release(VAR p: Parser);
+VAR n: Node;
+BEGIN
+  WHILE p.newest # NIL DO n := p.newest; p.newest := n.older; FREE(n) END;
+  p.root := NIL; p.table := NIL; p.clash := NIL; p.open := NIL
+END Release;
+
+(* A table that dotted keys made has a value of such a key in it, or another such table. After a change that may be gone, and then
+   it is a table like any other. *)
+PROCEDURE Settle(n: Node);
+VAR child: Node;
+BEGIN
+  IF n.state = Dotted THEN
+    child := n.first; WHILE (child # NIL) & ((child.state = Header) OR (child.state = Tables)) DO child := child.next END;
+    IF child = NIL THEN n.state := Header END
+  END
+END Settle;
+
+(* A field of size bytes. *)
+PROCEDURE SetField(VAR block: ARRAY OF BYTE; at, value, size: INTEGER);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO size - 1 DO block[at + i] := value MOD 256; value := value DIV 256 END
+END SetField;
+
+PROCEDURE PlaceOf(n: Node): INTEGER;
+VAR place: INTEGER;
+BEGIN place := 0; IF n # NIL THEN place := n.place END
+RETURN place
+END PlaceOf;
+
+PROCEDURE PutNode(n: Node; VAR block: ARRAY OF BYTE; at: INTEGER);
+VAR first, count: INTEGER;
+BEGIN
+  IF n.kind <= Array THEN first := PlaceOf(n.first); count := n.count ELSE first := n.text.start; count := n.text.count END;
+  SetField(block, at + KindAt, n.kind + InBrackets * ORD((n.state = Inline) OR (n.state = Static)) + ByDots * ORD(n.state = Dotted), FieldSize);
+  SetField(block, at + ParentAt, PlaceOf(n.parent), FieldSize);
+  SetField(block, at + LineAt, n.line, FieldSize); SetField(block, at + ColumnAt, n.column, FieldSize);
+  SetField(block, at + KeyAt, n.key.start, FieldSize); SetField(block, at + KeySize, n.key.count, FieldSize);
+  SetField(block, at + LeftAt, PlaceOf(n.left), FieldSize); SetField(block, at + RightAt, PlaceOf(n.right), FieldSize);
+  SetField(block, at + FirstAt, first, FieldSize); SetField(block, at + CountAt, count, FieldSize);
+  SetField(block, at + RootAt, PlaceOf(n.root), FieldSize);
+  SetField(block, at + NumberAt, n.number, 2 * FieldSize);   (* LIMITS.md#layout-of-a-node *)
+  SetField(block, at + NanosAt, n.nanos, FieldSize);
+  SetField(block, at + OffsetAt, n.offset, FieldSize)
+END PutNode;
+
+(* Copy a part of the text of p, and say where it is now. *)
+PROCEDURE Move(p: Parser; VAR part: Bytes.Range; VAR g: Gather);
+VAR start: INTEGER;
+BEGIN start := Size(g); PutPart(g, p.src, part.start, part.count); part.start := start
+END Move;
+
+(* Put what came after the source into it. All places stay right. *)
+PROCEDURE Join(VAR p: Parser);
+VAR rest: BYTES;
+BEGIN IF Size(p.extra) > 0 THEN rest := Gathered(p.extra); p.src := Take(p.src) + rest END
+END Join;
+
+(* Number the nodes level by level, so that children get neighbouring places,
+   and write each one down once its children have theirs. compact leaves out of
+   the text what no node has any more. *)
+PROCEDURE Freeze(VAR p: Parser; compact: BOOLEAN; VAR v: Value);
+VAR nodes, text: Gather; n, child, tail: Node; places: INTEGER;
+BEGIN
+  Join(p); n := p.root; tail := n; n.place := 0; places := 1;
+  WHILE n # NIL DO
+    child := n.first;
+    WHILE child # NIL DO
+      child.place := places; INC(places); tail.queue := child; tail := child; child := child.next
+    END;
+    IF compact THEN Move(p, n.key, text); IF n.kind > Array THEN Move(p, n.text, text) END END;
+    IF nodes.used = LEN(nodes.block) THEN Flush(nodes) END;
+    PutNode(n, nodes.block, nodes.used); INC(nodes.used, NodeSize); n := n.queue
+  END;
+  v.nodes := Gathered(nodes); IF compact THEN v.text := Gathered(text) ELSE v.text := p.src END; v.at := 0
+END Freeze;
+
+PROCEDURE PathOf(VAR p: Parser; n: Node): STRING;
+VAR v: Value;
+BEGIN Freeze(p, FALSE, v); v.at := n.place
+RETURN Path(v)
+END PathOf;
+
+PROCEDURE Blame(VAR p: Parser; VAR err: Error);
+BEGIN Refuse(err, p.status, p.reason); IF p.clash # NIL THEN err.key := PathOf(p, p.clash) END
+END Blame;
+
+(* An unsigned field of the node at. *)
+PROCEDURE Field(v: Value; at, field: INTEGER): INTEGER;
+VAR i: INTEGER;
+BEGIN i := at * NodeSize + field
+RETURN v.nodes[i] + 256 * (v.nodes[i + 1] + 256 * (v.nodes[i + 2] + 256 * v.nodes[i + 3]))
+END Field;
+
+PROCEDURE NumberOf(v: Value; at: INTEGER): INTEGER;
+VAR high: INTEGER;
+BEGIN
+  (* LIMITS.md#layout-of-a-node *)
+  high := Field(v, at, NumberAt + FieldSize); IF high >= 80000000H THEN DEC(high, 100000000H) END
+RETURN high * 100000000H + Field(v, at, NumberAt)
+END NumberOf;
+
+END TOML.

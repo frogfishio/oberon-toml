@@ -1,0 +1,264 @@
+MODULE TOML;
+(* Building a document. A Builder gathers it as one value in brackets, and Finish
+   reads that with the calls that read a file. So equal keys, numbers and dates
+   have the same rules in both. Whether the calls fit together is known at each
+   call, so the first mistake is kept with its number. *)
+IMPORT Strings := Text;
+
+TYPE
+  (** What builds a document, call by call. A new Builder is ready to use, and nothing has to be closed. It is a plain value: a copy
+      goes on by itself.
+
+      In a table use `PutInt`, `PutText` and so on for a key and its value, or `AddKey` and then one value. In an array use
+      `AddInt`, `AddText` and so on. `BeginMap` and `EndMap` stand around a table, `BeginArray` and `EndArray` around an array. The
+      whole document is a table too.
+
+      These calls give no status. The Builder keeps the first mistake and ignores every call after it. `Finish` names it, with the
+      number of the call. *)
+  Builder* = RECORD
+    out: Gather; depth: INTEGER;
+    maps: ARRAY MaxDepth + 2 OF BOOLEAN;       (* The open containers, from 1. *)
+    some: ARRAY MaxDepth + 2 OF BOOLEAN;       (* It has an entry. *)
+    keyed: BOOLEAN;                            (* A key waits for its value. *)
+    calls: INTEGER;
+    failed, reason, call: INTEGER              (* The first mistake. *)
+  END;
+
+(* ---- Whether the calls fit together ---- *)
+
+PROCEDURE Mistake(VAR b: Builder; code, reason: INTEGER);
+BEGIN IF b.failed = Ok THEN b.failed := code; b.reason := reason; b.call := b.calls END
+END Mistake;
+
+(* The comma before every entry but the first. *)
+PROCEDURE StartEntry(VAR b: Builder);
+BEGIN IF b.some[b.depth] THEN Put(b.out, ORD(",")) END; b.some[b.depth] := TRUE
+END StartEntry;
+
+(* Whether a value may come here. Then it does. *)
+PROCEDURE Starts(VAR b: Builder): BOOLEAN;
+BEGIN
+  IF b.failed = Ok THEN
+    IF b.depth = 0 THEN IF b.some[0] THEN Mistake(b, InvalidState, IsWhole) ELSE b.some[0] := TRUE END
+    ELSIF b.maps[b.depth] THEN IF ~b.keyed THEN Mistake(b, InvalidState, WantsKey) END; b.keyed := FALSE
+    ELSE StartEntry(b) END
+  END
+RETURN b.failed = Ok
+END Starts;
+
+PROCEDURE Begin(VAR b: Builder; map: BOOLEAN);
+BEGIN
+  INC(b.calls);
+  (* Parse lets one more be open than its limit, if that one is empty. Finish
+     refuses what is deeper. *)
+  IF b.depth > MaxDepth THEN Mistake(b, TooLarge, TooDeep) END;
+  IF Starts(b) THEN
+    IF map THEN Put(b.out, ORD("{")) ELSE Put(b.out, ORD("[")) END;
+    INC(b.depth); b.maps[b.depth] := map; b.some[b.depth] := FALSE
+  END
+END Begin;
+
+PROCEDURE End(VAR b: Builder; map: BOOLEAN);
+BEGIN
+  INC(b.calls);
+  IF (b.depth = 0) OR (b.maps[b.depth] # map) THEN IF map THEN Mistake(b, InvalidState, NoOpenMap) ELSE Mistake(b, InvalidState, NoOpenArray) END
+  ELSIF b.keyed THEN Mistake(b, InvalidState, KeyAlone) END;
+  IF b.failed = Ok THEN DEC(b.depth); IF map THEN Put(b.out, ORD("}")) ELSE Put(b.out, ORD("]")) END END
+END End;
+
+(* ---- Values, without counting the call ---- *)
+
+PROCEDURE Key1(VAR b: Builder; key: STRING);
+BEGIN
+  INC(b.calls);
+  IF (b.depth = 0) & b.some[0] THEN Mistake(b, InvalidState, IsWhole)
+  ELSIF (b.depth = 0) OR ~b.maps[b.depth] THEN Mistake(b, InvalidState, NotInMap)
+  ELSIF b.keyed THEN Mistake(b, InvalidState, KeyAlone) END;
+  IF b.failed = Ok THEN StartEntry(b); PutQuoted(b.out, key); Put(b.out, ORD("=")); b.keyed := TRUE END
+END Key1;
+
+PROCEDURE Word1(VAR b: Builder; word: STRING);
+BEGIN IF Starts(b) THEN PutWords(b.out, word) END
+END Word1;
+
+PROCEDURE Text1(VAR b: Builder; x: STRING);
+BEGIN IF Starts(b) THEN PutQuoted(b.out, x) END
+END Text1;
+
+PROCEDURE Number1(VAR b: Builder; digits: STRING);
+VAR p: Parser; n: Node;
+BEGIN
+  p.src := Encoded(digits); p.limits.text := MaxBytes;
+  n := Add(p, NIL, 0);
+  IF n # NIL THEN
+    ReadWord(p, n);
+    IF (p.status = Ok) & ((n.kind # Integer) & (n.kind # Float) OR (p.at < LEN(p.src))) THEN Fail(p, Syntax, BadNumber, 0) END
+  END;
+  IF p.reason = WantValue THEN p.reason := BadNumber END;
+  IF p.status # Ok THEN Mistake(b, p.status, p.reason) END;
+  Release(p); Word1(b, digits)
+END Number1;
+
+PROCEDURE DateTime1(VAR b: Builder; x: DateTime);
+VAR t: DateTime;
+BEGIN t := x; Trim(t); IF IsMoment(t) THEN Word1(b, DateTimeText(t)) ELSE Mistake(b, InvalidValue, NoSuchDate) END
+END DateTime1;
+
+PROCEDURE Value1(VAR b: Builder; v: Value);
+BEGIN IF Kind(v) = None THEN Mistake(b, InvalidState, IsNone) END; IF Starts(b) THEN PutInline(b.out, v) END
+END Value1;
+
+(* ---- The calls ---- *)
+
+(** Forget everything and start again. A new Builder does not need it. *)
+PROCEDURE Reset*(VAR b: Builder);
+VAR blank: Builder;
+BEGIN b := blank
+END Reset;
+
+(** Begin a table. Until `EndMap`, each value needs a key before it. The keys can come in any order. A key that is there twice is
+    found by `Finish`. *)
+PROCEDURE BeginMap*(VAR b: Builder);
+BEGIN Begin(b, TRUE)
+END BeginMap;
+
+(** End the table that began last. *)
+PROCEDURE EndMap*(VAR b: Builder);
+BEGIN End(b, TRUE)
+END EndMap;
+
+(** Begin an array. What you add until `EndArray` goes into it. *)
+PROCEDURE BeginArray*(VAR b: Builder);
+BEGIN Begin(b, FALSE)
+END BeginArray;
+
+(** End the array that began last. *)
+PROCEDURE EndArray*(VAR b: Builder);
+BEGIN End(b, FALSE)
+END EndArray;
+
+(** A key in a table, as it is, without quotes: "a.b" is one key with a dot in it, and not a path. The next value belongs to it. *)
+PROCEDURE AddKey*(VAR b: Builder; key: STRING);
+BEGIN Key1(b, key)
+END AddKey;
+
+(** A text, in an array, after a key, or as the whole document. Quotes and escapes are written as needed. *)
+PROCEDURE AddText*(VAR b: Builder; x: STRING);
+BEGIN INC(b.calls); Text1(b, x)
+END AddText;
+
+(** An integer. *)
+PROCEDURE AddInt*(VAR b: Builder; x: INTEGER);
+BEGIN INC(b.calls); Word1(b, Strings.FromInt(x))
+END AddInt;
+
+(** A float, in the shortest form that reads back as the same REAL, always with a point: 3.0 stays a float. NaN and infinity have
+    words in TOML. *)
+PROCEDURE AddReal*(VAR b: Builder; x: REAL);
+BEGIN INC(b.calls); Word1(b, RealText(x))
+END AddReal;
+
+(** True or false. *)
+PROCEDURE AddBool*(VAR b: Builder; x: BOOLEAN);
+BEGIN INC(b.calls); Word1(b, Strings.FromBool(x))
+END AddBool;
+
+(** A number with the digits that you give, such as 1.10 or 0xFF. Syntax for anything else, and Overflow for an integer that does
+    not fit in 64 bits. *)
+PROCEDURE AddNumber*(VAR b: Builder; digits: STRING);
+BEGIN INC(b.calls); Number1(b, digits)
+END AddNumber;
+
+(** A date, a time or both. InvalidValue if `kind` is none of the four, or if there is no such date or time. Parts that the kind
+    does not have are not looked at. *)
+PROCEDURE AddDateTime*(VAR b: Builder; x: DateTime);
+BEGIN INC(b.calls); DateTime1(b, x)
+END AddDateTime;
+
+(** A value of a document, with all that is in it. InvalidState for a Value that nothing was read into. *)
+PROCEDURE AddValue*(VAR b: Builder; v: Value);
+BEGIN INC(b.calls); Value1(b, v)
+END AddValue;
+
+(*! Which of the two texts is the key? The first, as in the file. Exchanged, the call compiles and writes localhost = "host". *)
+(** A key and a text: one call for `AddKey` and `AddText`. *)
+PROCEDURE PutText*(VAR b: Builder; key, x: STRING);
+BEGIN Key1(b, key); Text1(b, x)
+END PutText;
+
+(** A key and an integer. *)
+PROCEDURE PutInt*(VAR b: Builder; key: STRING; x: INTEGER);
+BEGIN Key1(b, key); Word1(b, Strings.FromInt(x))
+END PutInt;
+
+(** A key and a float, as `AddReal`. *)
+PROCEDURE PutReal*(VAR b: Builder; key: STRING; x: REAL);
+BEGIN Key1(b, key); Word1(b, RealText(x))
+END PutReal;
+
+(** A key and true or false. *)
+PROCEDURE PutBool*(VAR b: Builder; key: STRING; x: BOOLEAN);
+BEGIN Key1(b, key); Word1(b, Strings.FromBool(x))
+END PutBool;
+
+(*! Which of the two texts is the key? The first, as in the file. Exchanged, `Finish` gives Syntax, unless the key looks like a
+    number. *)
+(** A key and a number with the digits that you give, as `AddNumber`. *)
+PROCEDURE PutNumber*(VAR b: Builder; key, digits: STRING);
+BEGIN Key1(b, key); Number1(b, digits)
+END PutNumber;
+
+(** A key and a date, a time or both, as `AddDateTime`. *)
+PROCEDURE PutDateTime*(VAR b: Builder; key: STRING; x: DateTime);
+BEGIN Key1(b, key); DateTime1(b, x)
+END PutDateTime;
+
+(** A key and a value of a document, with all that is in it. *)
+PROCEDURE PutValue*(VAR b: Builder; key: STRING; v: Value);
+BEGIN Key1(b, key); Value1(b, v)
+END PutValue;
+
+(* ---- The end ---- *)
+
+(** The document as a Value, to read, to change, or for `SaveFile`. The Builder is empty afterwards, also after a failure. `Line`
+    and `Column` of everything in it are 0.
+
+    The status of the first mistake: err.call is the number of the call, counted from 1, with this one as the last, and err.path the
+    table or array where it was. Duplicate for a key that is there twice: err.key is its path. TooLarge beyond MaxDepth or MaxBytes.
+    `doc` changes only on Ok. `err` is always set. *)
+PROCEDURE FinishValue*(VAR b: Builder; VAR doc: Value; VAR err: Error): INTEGER;
+VAR p: Parser; n: Node;
+BEGIN
+  err.name := ""; INC(b.calls);
+  IF b.keyed THEN Mistake(b, InvalidState, KeyAlone)
+  ELSIF b.depth > 0 THEN Mistake(b, InvalidState, StillOpen)
+  ELSIF ~b.some[0] THEN Mistake(b, InvalidState, IsEmpty) END;
+  p.src := Gathered(b.out); p.limits.depth := MaxDepth; p.limits.entries := MaxBytes; p.limits.text := MaxBytes;
+  p.root := Add(p, NIL, 0);
+  IF LEN(p.src) > MaxBytes THEN Mistake(b, TooLarge, ManyBytes) ELSIF p.root # NIL THEN ReadValue(p, p.root) END;
+  n := p.newest; WHILE n # NIL DO n.line := 0; n.column := 0; n := n.older END;
+  Refuse(err, Ok, NoReason);
+  IF (b.failed # Ok) & (p.status # Duplicate) THEN
+    (* What is there ends where the mistake is, so the reader stopped in the table where it is. *)
+    Refuse(err, b.failed, b.reason); err.call := b.call; IF p.open # NIL THEN err.path := PathOf(p, p.open) END
+  ELSIF p.status # Ok THEN Blame(p, err)
+  ELSE
+    ASSERT(p.at = LEN(p.src)); n := p.newest;
+    WHILE n # NIL DO IF n.state = Inline THEN n.state := Header ELSIF n.state = Static THEN n.state := Tables END; Settle(n); n := n.older END;
+    Freeze(p, FALSE, doc)
+  END;
+  Release(p); Reset(b)
+RETURN err.code
+END FinishValue;
+
+(** The document as the text of a file, as `FormatIndented` writes it with 2 spaces. The rest is as with `FinishValue`, and
+    WrongType if the document is no table. `text` changes only on Ok. `err` is always set. *)
+PROCEDURE Finish*(VAR b: Builder; VAR text: STRING; VAR err: Error): INTEGER;
+VAR doc: Value; status: INTEGER;
+BEGIN
+  status := FinishValue(b, doc, err);
+  IF (status = Ok) & (Kind(doc) # Map) THEN Refuse(err, WrongType, WantTable); status := WrongType END;
+  IF status = Ok THEN text := FormatIndented(doc, 2) END
+RETURN status
+END Finish;
+END TOML.

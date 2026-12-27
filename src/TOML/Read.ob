@@ -1,0 +1,407 @@
+MODULE TOML;
+(* From the bytes to the tree. *)
+IMPORT Bytes, UTF8 := Text.UTF8;
+
+CONST
+  (* How a table came to be, which decides who may still add to it. *)
+  Implied = 0;          (* Only named on the way, by [a.b] for a. *)
+  Header = 1;           (* [a], or an element of [[a]]. *)
+  Dotted = 2;           (* a.b = 1 for a: only more dotted keys may add values. *)
+  Inline = 3;           (* {...}: complete. *)
+  (* The same for an array. *)
+  Static = 4;           (* [...]: complete. *)
+  Tables = 5;           (* [[a]] adds to it. *)
+
+TYPE
+  Parser = RECORD
+    src: BYTES; at: INTEGER;
+    extra: Gather;                             (* Keys and texts that are not in src in one piece. Their places go on after it. *)
+    limits: Limits; entries: INTEGER;
+    status, reason, errorAt: INTEGER; clash: Node;
+    start: INTEGER;                            (* The first byte after a byte order mark. *)
+    seen, line, column: INTEGER;               (* Line and column of the byte at seen. *)
+    root, newest, table: Node;
+    live: INTEGER;                             (* Bytes of keys and texts, for a change. *)
+    open: Node                                 (* The one in brackets that is being read. *)
+  END;
+
+(* ---- Reading characters ---- *)
+
+(* The byte that many places on, or -1 after the end. *)
+PROCEDURE Peek(p: Parser; ahead: INTEGER): INTEGER;
+VAR b: INTEGER;
+BEGIN b := -1; IF p.at + ahead < LEN(p.src) THEN b := p.src[p.at + ahead] END
+RETURN b
+END Peek;
+
+(* Only the first failure counts. *)
+PROCEDURE Fail(VAR p: Parser; status, reason, at: INTEGER);
+BEGIN IF p.status = Ok THEN p.status := status; p.reason := reason; p.errorAt := at END
+END Fail;
+
+PROCEDURE Clash(VAR p: Parser; reason, at: INTEGER; with: Node);
+BEGIN IF p.status = Ok THEN Fail(p, Duplicate, reason, at); p.clash := with END
+END Clash;
+
+(* Move a line and a column on over the bytes up to end. *)
+PROCEDURE Advance(src: BYTES; from, end: INTEGER; VAR line, column: INTEGER);
+VAR i, l, c: INTEGER;
+BEGIN
+  l := line; c := column;
+  FOR i := from TO end - 1 DO IF src[i] = 10 THEN INC(l); c := 1 ELSIF src[i] DIV 64 # 2 THEN INC(c) END END;
+  line := l; column := c
+END Advance;
+
+(* Set the line and column to those of the byte at. *)
+PROCEDURE Locate(VAR p: Parser; at: INTEGER);
+BEGIN
+  IF (at < p.seen) OR (p.line = 0) THEN p.seen := p.start; p.line := 1; p.column := 1 END;
+  Advance(p.src, p.seen, at, p.line, p.column); IF at > p.seen THEN p.seen := at END
+END Locate;
+
+(* The size of the line end that many places on: 0, 1 or 2. *)
+PROCEDURE LineEnd(p: Parser; ahead: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  IF Peek(p, ahead) = 10 THEN n := 1
+  ELSIF (Peek(p, ahead) = 13) & (Peek(p, ahead + 1) = 10) THEN n := 2
+  ELSE n := 0 END
+RETURN n
+END LineEnd;
+
+PROCEDURE IsBlank(b: INTEGER): BOOLEAN;
+RETURN (b = 32) OR (b = 9)
+END IsBlank;
+
+PROCEDURE IsControl(b: INTEGER): BOOLEAN;
+RETURN (b >= 0) & (b < 32) & (b # 9) OR (b = 127)   (* LIMITS.md#fixed-by-the-standard *)
+END IsControl;
+
+PROCEDURE DigitOf(b, base: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  n := -1;
+  IF (b >= 48) & (b <= 57) THEN n := b - 48
+  ELSIF (b >= 65) & (b <= 70) THEN n := b - 55
+  ELSIF (b >= 97) & (b <= 102) THEN n := b - 87 END;
+  IF n >= base THEN n := -1 END
+RETURN n
+END DigitOf;
+
+PROCEDURE IsBare(b: INTEGER): BOOLEAN;
+RETURN (b >= 97) & (b <= 122) OR (b >= 65) & (b <= 90) OR (b >= 48) & (b <= 57) OR (b = 95) OR (b = 45)
+END IsBare;
+
+(* A loop of its own over the bytes is faster than one with Peek. *)
+PROCEDURE BlanksEnd(src: BYTES; at: INTEGER): INTEGER;
+BEGIN WHILE (at < LEN(src)) & ((src[at] = 32) OR (src[at] = 9)) DO INC(at) END
+RETURN at
+END BlanksEnd;
+
+PROCEDURE SkipBlanks(VAR p: Parser);
+BEGIN p.at := BlanksEnd(p.src, p.at)
+END SkipBlanks;
+
+(* The end of what can stand in a comment. *)
+PROCEDURE CommentEnd(src: BYTES; at: INTEGER): INTEGER;
+BEGIN WHILE (at < LEN(src)) & ((src[at] >= 32) & (src[at] # 127) OR (src[at] = 9)) DO INC(at) END
+RETURN at
+END CommentEnd;
+
+PROCEDURE SkipComment(VAR p: Parser);
+BEGIN
+  IF Peek(p, 0) = ORD("#") THEN
+    p.at := CommentEnd(p.src, p.at);
+    IF (Peek(p, 0) >= 0) & (LineEnd(p, 0) = 0) THEN Fail(p, Syntax, Control, p.at) END
+  END
+END SkipComment;
+
+(* Blanks, comments and line ends, as allowed in brackets. *)
+PROCEDURE SkipLines(VAR p: Parser);
+VAR from: INTEGER;
+BEGIN
+  REPEAT from := p.at; SkipBlanks(p); SkipComment(p); INC(p.at, LineEnd(p, 0)) UNTIL p.at = from
+END SkipLines;
+
+(* Nothing but a comment may follow on this line. *)
+PROCEDURE FinishLine(VAR p: Parser);
+BEGIN
+  SkipBlanks(p); SkipComment(p);
+  IF LineEnd(p, 0) > 0 THEN INC(p.at, LineEnd(p, 0))
+  ELSIF IsControl(Peek(p, 0)) THEN Fail(p, Syntax, Control, p.at)
+  ELSIF Peek(p, 0) >= 0 THEN Fail(p, Syntax, WantLineEnd, p.at) END
+END FinishLine;
+
+(* ---- Text and keys ---- *)
+
+(* \x, \u or \U with its digits. *)
+PROCEDURE ReadScalar(VAR p: Parser; digits: INTEGER);
+VAR i, n, scalar: INTEGER;
+BEGIN
+  scalar := 0; i := 0; n := 0;
+  WHILE (i < digits) & (n >= 0) DO
+    n := DigitOf(Peek(p, 2 + i), 16);
+    IF n < 0 THEN Fail(p, Syntax, BadEscape, p.at) ELSE scalar := 16 * scalar + n; INC(i) END
+  END;
+  IF p.status = Ok THEN
+    IF UTF8.Width(scalar) < 0 THEN Fail(p, Syntax, BadScalar, p.at) ELSE PutScalar(p.extra, scalar); INC(p.at, 2 + digits) END
+  END
+END ReadScalar;
+
+(* A backslash at the end of a line removes everything up to the next text. *)
+PROCEDURE ReadLineJoin(VAR p: Parser);
+VAR n: INTEGER;
+BEGIN
+  n := 1; WHILE IsBlank(Peek(p, n)) DO INC(n) END;
+  IF LineEnd(p, n) = 0 THEN Fail(p, Syntax, BadEscape, p.at)
+  ELSE
+    INC(p.at, n);
+    WHILE IsBlank(Peek(p, 0)) OR (LineEnd(p, 0) > 0) DO
+      IF IsBlank(Peek(p, 0)) THEN INC(p.at) ELSE INC(p.at, LineEnd(p, 0)) END
+    END
+  END
+END ReadLineJoin;
+
+PROCEDURE ReadEscape(VAR p: Parser; multi: BOOLEAN);
+VAR b, plain: INTEGER;
+BEGIN
+  b := Peek(p, 1); plain := -1;
+  IF (b = ORD("\"")) OR (b = ORD("\\")) THEN plain := b
+  ELSIF b = ORD("n") THEN plain := 10
+  ELSIF b = ORD("t") THEN plain := 9
+  ELSIF b = ORD("r") THEN plain := 13
+  ELSIF b = ORD("b") THEN plain := 8
+  ELSIF b = ORD("f") THEN plain := 12
+  ELSIF b = ORD("e") THEN plain := 27 END;
+  IF plain >= 0 THEN Put(p.extra, plain); INC(p.at, 2)
+  ELSIF b = ORD("x") THEN ReadScalar(p, 2)   (* LIMITS.md#fixed-by-the-standard *)
+  ELSIF b = ORD("u") THEN ReadScalar(p, 4)   (* LIMITS.md#fixed-by-the-standard *)
+  ELSIF b = ORD("U") THEN ReadScalar(p, 8)   (* LIMITS.md#fixed-by-the-standard *)
+  ELSIF multi THEN ReadLineJoin(p)
+  ELSE Fail(p, Syntax, BadEscape, p.at) END
+END ReadEscape;
+
+PROCEDURE CheckSize(VAR p: Parser; size, at: INTEGER);
+BEGIN IF size > p.limits.text THEN Fail(p, TooLarge, LongText, at) END
+END CheckSize;
+
+(* The first byte that is not simply a part of a text in these quotes. *)
+PROCEDURE PlainEnd(src: BYTES; at, quote: INTEGER): INTEGER;
+VAR b: INTEGER; plain: BOOLEAN;
+BEGIN
+  plain := TRUE;
+  WHILE plain & (at < LEN(src)) DO
+    b := src[at]; plain := (b # quote) & (b >= 32) & (b # 127) & (b # ORD("\\")) OR (b = 9) OR (b = ORD("\\")) & (quote = ORD("'"));
+    INC(at, ORD(plain))
+  END
+RETURN at
+END PlainEnd;
+
+(* Any of the four forms, from its first quote. Where the text stands in the
+   source as it is, text is its place there. The first escape or CR LF makes a
+   copy of it, one piece after the other. *)
+PROCEDURE ReadText(VAR p: Parser; VAR text: Bytes.Range);
+VAR quote, b, run, start, from, end: INTEGER; multi, open, copied: BOOLEAN;
+
+  (* What is before p.at since from. *)
+  PROCEDURE Copy;
+  BEGIN IF ~copied THEN copied := TRUE; text.start := LEN(p.src) + Size(p.extra) END; PutPart(p.extra, p.src, from, p.at - from)
+  END Copy;
+
+BEGIN
+  start := p.at; quote := Peek(p, 0); open := TRUE; copied := FALSE;
+  multi := (Peek(p, 1) = quote) & (Peek(p, 2) = quote);
+  IF multi THEN INC(p.at, 3); INC(p.at, LineEnd(p, 0)) ELSE INC(p.at) END;
+  from := p.at; end := from;
+  WHILE open & (p.status = Ok) DO
+    p.at := PlainEnd(p.src, p.at, quote); b := Peek(p, 0);
+    IF b = quote THEN
+      (* Up to two quotes are text, also just before the closing three. *)
+      run := 1;
+      IF multi THEN WHILE (run < 5) & (Peek(p, run) = quote) DO INC(run) END END;   (* LIMITS.md#fixed-by-the-standard *)
+      (* LIMITS.md#fixed-by-the-standard *)
+      open := multi & (run < 3); end := p.at; IF multi & ~open THEN INC(end, run - 3) END; INC(p.at, run)
+    ELSIF (b = ORD("\\")) THEN Copy; ReadEscape(p, multi); from := p.at
+    ELSIF multi & (b = 10) THEN INC(p.at)
+    ELSIF multi & (LineEnd(p, 0) = 2) THEN Copy; INC(p.at); from := p.at
+    ELSIF multi & (b < 0) THEN Fail(p, Syntax, NeverClosed, start)
+    ELSIF (b < 0) OR (LineEnd(p, 0) > 0) THEN Fail(p, Syntax, WantQuote, p.at)
+    ELSE Fail(p, Syntax, Control, p.at) END
+  END;
+  IF p.status = Ok THEN
+    IF copied THEN PutPart(p.extra, p.src, from, end - from); text.count := LEN(p.src) + Size(p.extra) - text.start
+    ELSE text.start := from; text.count := end - from END;
+    CheckSize(p, text.count, start)
+  END
+END ReadText;
+
+PROCEDURE BareEnd(src: BYTES; at: INTEGER): INTEGER;
+BEGIN WHILE (at < LEN(src)) & IsBare(src[at]) DO INC(at) END
+RETURN at
+END BareEnd;
+
+(* How many bytes from start on, up to count, can stand in a bare key. *)
+PROCEDURE BareCount(data: BYTES; start, count: INTEGER): INTEGER;
+VAR i: INTEGER;
+BEGIN i := 0; WHILE (i < count) & IsBare(data[start + i]) DO INC(i) END
+RETURN i
+END BareCount;
+
+(* One name of a dotted key. *)
+PROCEDURE ReadName(VAR p: Parser; VAR name: Bytes.Range);
+VAR quote: INTEGER;
+BEGIN
+  quote := Peek(p, 0);
+  IF (quote = ORD("\"")) OR (quote = ORD("'")) THEN
+    IF (Peek(p, 1) = quote) & (Peek(p, 2) = quote) THEN Fail(p, Syntax, MultiLineKey, p.at) ELSE ReadText(p, name) END
+  ELSIF IsBare(quote) THEN
+    name.start := p.at; p.at := BareEnd(p.src, p.at); name.count := p.at - name.start; CheckSize(p, name.count, name.start)
+  ELSE Fail(p, Syntax, WantKey, p.at) END
+END ReadName;
+
+(* ---- Keys, arrays and tables ---- *)
+
+(* The next name of a dotted key, and the place it starts at. *)
+PROCEDURE NextName(VAR p: Parser; VAR name: Bytes.Range; VAR start: INTEGER; VAR last: BOOLEAN);
+BEGIN
+  start := p.at; ReadName(p, name); SkipBlanks(p);
+  last := Peek(p, 0) # ORD(".");
+  IF ~last THEN INC(p.at); SkipBlanks(p) END
+END NextName;
+
+(* Everything before the value of a new key. For a.b the key a must be new, or
+   made by a dotted key, or only implied by a header. The specification wants
+   those dotted keys under the same header. That always holds: only the lines
+   under the header of table lead here, and no table has two headers. *)
+PROCEDURE ReadKey(VAR p: Parser; table: Node; VAR child: Node);
+VAR name: Bytes.Range; start: INTEGER; last: BOOLEAN;
+BEGIN
+  REPEAT
+    NextName(p, name, start, last);
+    IF last & (Peek(p, 0) # ORD("=")) THEN Fail(p, Syntax, WantEquals, p.at) END;
+    IF p.status = Ok THEN
+      child := Find(p, table, name);
+      IF last THEN
+        IF child # NIL THEN Clash(p, Twice, start, child)
+        ELSE child := AddNamed(p, table, name, start); INC(p.at); SkipBlanks(p) END
+      ELSE
+        IF child = NIL THEN child := AddTable(p, table, name, start, Dotted)
+        ELSIF (child.kind = Map) & (child.state = Implied) THEN child.state := Dotted
+        ELSIF (child.kind # Map) OR (child.state # Dotted) THEN
+          Clash(p, Closed, start, child)
+        END;
+        table := child
+      END
+    END
+  UNTIL last OR (p.status # Ok)
+END ReadKey;
+
+(* Every level of nesting first adds a node, so the depth limit bounds the
+   recursion too. *)
+PROCEDURE ReadValue(VAR p: Parser; n: Node);
+VAR b: INTEGER; outer: Node;
+
+  PROCEDURE ReadArray;
+  VAR item: Node; start: INTEGER; open: BOOLEAN;
+  BEGIN
+    n.kind := Array; n.state := Static; start := p.at; INC(p.at); SkipLines(p); open := TRUE;
+    WHILE open & (p.status = Ok) DO
+      IF Peek(p, 0) = ORD("]") THEN INC(p.at); open := FALSE
+      ELSIF Peek(p, 0) < 0 THEN Fail(p, Syntax, NeverEnded, start)
+      ELSE
+        item := Add(p, n, p.at);
+        IF p.status = Ok THEN ReadValue(p, item) END;
+        IF p.status = Ok THEN SkipLines(p) END;
+        IF Peek(p, 0) = ORD(",") THEN INC(p.at); SkipLines(p)
+        ELSIF (Peek(p, 0) >= 0) & (Peek(p, 0) # ORD("]")) THEN Fail(p, Syntax, WantComma, p.at) END
+      END
+    END
+  END ReadArray;
+
+  (* Since TOML 1.1 it may take several lines, and have a comma after the last value. *)
+  PROCEDURE ReadInline;
+  VAR item: Node; start: INTEGER; open: BOOLEAN;
+  BEGIN
+    n.kind := Map; n.state := Inline; start := p.at; INC(p.at); SkipLines(p); open := TRUE;
+    WHILE open & (p.status = Ok) DO
+      IF Peek(p, 0) = ORD("}") THEN INC(p.at); open := FALSE
+      ELSIF Peek(p, 0) < 0 THEN Fail(p, Syntax, NeverShut, start)
+      ELSE
+        ReadKey(p, n, item);
+        IF p.status = Ok THEN ReadValue(p, item) END;
+        IF p.status = Ok THEN SkipLines(p) END;
+        IF Peek(p, 0) = ORD(",") THEN INC(p.at); SkipLines(p)
+        ELSIF (Peek(p, 0) >= 0) & (Peek(p, 0) # ORD("}")) THEN Fail(p, Syntax, WantBrace, p.at) END
+      END
+    END
+  END ReadInline;
+
+BEGIN
+  b := Peek(p, 0);
+  IF (b = ORD("\"")) OR (b = ORD("'")) THEN n.kind := String; ReadText(p, n.text)
+  ELSIF (b = ORD("[")) OR (b = ORD("{")) THEN
+    outer := p.open; p.open := n; IF b = ORD("[") THEN ReadArray ELSE ReadInline END;
+    IF p.status = Ok THEN p.open := outer END
+  ELSE ReadWord(p, n) END
+END ReadValue;
+
+(* [a.b] or [[a.b]]. In a path an array of tables stands for its last table. *)
+PROCEDURE ReadHeader(VAR p: Parser);
+VAR table, child: Node; name: Bytes.Range; start: INTEGER; many, last: BOOLEAN;
+BEGIN
+  many := Peek(p, 1) = ORD("["); INC(p.at, 1 + ORD(many)); SkipBlanks(p);
+  table := p.root;
+  REPEAT
+    NextName(p, name, start, last);
+    IF last THEN
+      IF many & ((Peek(p, 0) # ORD("]")) OR (Peek(p, 1) # ORD("]"))) THEN Fail(p, Syntax, WantBrackets, p.at)
+      ELSIF Peek(p, 0) # ORD("]") THEN Fail(p, Syntax, WantBracket, p.at) END
+    END;
+    IF p.status = Ok THEN
+      child := Find(p, table, name);
+      IF ~last THEN
+        IF child = NIL THEN child := AddTable(p, table, name, start, Implied)
+        ELSIF (child.kind = Array) & (child.state = Tables) THEN child := child.last
+        ELSIF (child.kind # Map) OR (child.state = Inline) THEN Clash(p, Closed, start, child) END
+      ELSIF many THEN
+        IF child = NIL THEN
+          child := AddNamed(p, table, name, start);
+          IF child # NIL THEN child.kind := Array; child.state := Tables END
+        ELSIF (child.kind # Array) OR (child.state # Tables) THEN Clash(p, Twice, start, child) END;
+        IF p.status = Ok THEN
+          child := Add(p, child, start);
+          IF child # NIL THEN child.kind := Map; child.state := Header END
+        END
+      ELSIF child = NIL THEN child := AddTable(p, table, name, start, Header)
+      ELSIF (child.kind = Map) & (child.state = Implied) THEN
+        child.state := Header; Locate(p, start); child.line := p.line; child.column := p.column
+      ELSE Clash(p, Twice, start, child) END;
+      table := child
+    END
+  UNTIL last OR (p.status # Ok);
+  p.table := table;
+  IF p.status = Ok THEN INC(p.at, 1 + ORD(many)); FinishLine(p) END
+END ReadHeader;
+
+PROCEDURE ReadDocument(VAR p: Parser);
+VAR n: Node; bad: INTEGER;
+BEGIN
+  (* Windows editors start a file with a byte order mark. It is not content. *)
+  IF (Peek(p, 0) = 0EFH) & (Peek(p, 1) = 0BBH) & (Peek(p, 2) = 0BFH) THEN p.start := 3; p.at := 3 END;   (* LIMITS.md#fixed-by-the-standard *)
+  bad := BadByte(p.src);
+  IF bad >= 0 THEN Fail(p, InvalidUTF8, NoReason, bad) END;
+  p.root := Add(p, NIL, p.at); p.table := p.root;
+  IF p.root # NIL THEN p.root.kind := Map; p.root.state := Header END;
+  WHILE (p.status = Ok) & (p.at < LEN(p.src)) DO
+    SkipBlanks(p);
+    IF Peek(p, 0) = ORD("[") THEN ReadHeader(p)
+    ELSIF (Peek(p, 0) < 0) OR (Peek(p, 0) = ORD("#")) OR IsControl(Peek(p, 0)) THEN FinishLine(p)
+    ELSE
+      ReadKey(p, p.table, n);
+      IF p.status = Ok THEN ReadValue(p, n) END;
+      IF p.status = Ok THEN FinishLine(p) END
+    END
+  END
+END ReadDocument;
+
+END TOML.

@@ -1,0 +1,327 @@
+MODULE TOML;
+(* A Value as text. All that is written here is TOML 1.0, so that every reader
+   understands it: no table over several lines, no \e or \xHH, and a time always
+   with its seconds.
+   A long name must not be written more often than it was read, or a small file
+   could become a huge one. So a table made by dotted keys is written with dotted
+   keys, and each header stands for one that was read, or has a short path. *)
+IMPORT Strings := Text;
+
+CONST
+  (* Bytes that fit in a line on most screens. A longer array takes a line for each value, and a new table with a longer path stands
+     in braces. *)
+  Wide = 100;   (* LIMITS.md#width-of-a-line *)
+
+(* ---- Words ---- *)
+
+(* The bytes of a node's text. A time without seconds gets them. *)
+PROCEDURE PutSource(VAR g: Gather; v: Value);
+VAR k, first, count, bare: INTEGER;
+BEGIN
+  first := Field(v, v.at, FirstAt); count := Field(v, v.at, CountAt); bare := -1;
+  IF (Kind(v) >= OffsetDateTime) & (Kind(v) # LocalDate) THEN
+    k := 5; IF Kind(v) # LocalTime THEN INC(k, 11) END;                (* After 08:30 or 2026-01-31T08:30 *)
+    IF (k = count) OR (v.text[first + k] # ORD(":")) THEN bare := k END
+  END;
+  IF bare < 0 THEN PutPart(g, v.text, first, count)
+  ELSE PutPart(g, v.text, first, bare); PutWords(g, ":00"); PutPart(g, v.text, first + bare, count - bare) END
+END PutSource;
+
+(* What stands between the quotes. Over several lines a line feed is one, and
+   no three quotes may meet. *)
+PROCEDURE PutEscaped(VAR g: Gather; s: STRING; lines: BOOLEAN);
+VAR i, c: INTEGER; digits: STRING;
+BEGIN
+  FOR i := 0 TO LEN(s) - 1 DO
+    c := ORD(s[i]);
+    IF c = ORD("\\") THEN PutWords(g, "\\\\")
+    ELSIF c = ORD("\"") THEN
+      IF ~lines OR (i = LEN(s) - 1) OR (i > 0) & (s[i - 1] = "\"") THEN Put(g, ORD("\\")) END;
+      Put(g, c)
+    ELSIF (c = 10) & lines THEN Put(g, 10)
+    ELSIF c = 8 THEN PutWords(g, "\\b")
+    ELSIF c = 9 THEN PutWords(g, "\\t")
+    ELSIF c = 10 THEN PutWords(g, "\\n")
+    ELSIF c = 12 THEN PutWords(g, "\\f")
+    ELSIF c = 13 THEN PutWords(g, "\\r")
+    ELSIF IsUnsafe(c) THEN
+      digits := "000" + Strings.FromIntBase(c, 16); ASSERT(Strings.Substr(digits, LEN(digits) - 4, 4, digits));
+      PutWords(g, "\\u" + digits)
+    ELSE PutScalar(g, c) END
+  END
+END PutEscaped;
+
+PROCEDURE PutQuoted(VAR g: Gather; s: STRING);
+BEGIN Put(g, ORD("\"")); PutEscaped(g, s, FALSE); Put(g, ORD("\""))
+END PutQuoted;
+
+(* The end of what is the same between quotes in a file: printable ASCII but for
+   the quote and the backslash. *)
+PROCEDURE SameEnd(data: BYTES; at, end: INTEGER): INTEGER;
+BEGIN WHILE (at < end) & (data[at] >= 32) & (data[at] < 127) & (data[at] # ORD("\"")) & (data[at] # ORD("\\")) DO INC(at) END
+RETURN at
+END SameEnd;
+
+(* A text of v in quotes. *)
+PROCEDURE PutTextOf(VAR g: Gather; v: Value; start, count: INTEGER);
+BEGIN
+  IF SameEnd(v.text, start, start + count) = start + count THEN Put(g, ORD("\"")); PutPart(g, v.text, start, count); Put(g, ORD("\""))
+  ELSE PutQuoted(g, Decoded(v.text, start, count)) END
+END PutTextOf;
+
+(* The key of the node at. *)
+PROCEDURE PutKey(VAR g: Gather; v: Value; at: INTEGER);
+VAR start, count: INTEGER;
+BEGIN
+  start := Field(v, at, KeyAt); count := Field(v, at, KeySize);
+  IF (count > 0) & (BareCount(v.text, start, count) = count) THEN PutPart(g, v.text, start, count)
+  ELSE PutWords(g, Quote(Decoded(v.text, start, count))) END
+END PutKey;
+
+(* The keys from the table top to the node at, with dots between them. A place in an array of tables has none. *)
+PROCEDURE PutPath(VAR g: Gather; v: Value; top, at: INTEGER);
+VAR up: INTEGER;
+BEGIN
+  up := Field(v, at, ParentAt);
+  IF up # top THEN PutPath(g, v, top, up) END;
+  IF KindOf(v, up) = Map THEN IF up # top THEN Put(g, ORD(".")) END; PutKey(g, v, at) END
+END PutPath;
+
+(* The shortest number that reads back as the same REAL, with a point. *)
+PROCEDURE RealText(x: REAL): STRING;
+VAR s, digits, exponent: STRING;
+BEGIN
+  IF x # x THEN s := "nan"
+  ELSIF x - x # 0.0 THEN s := "inf"; IF x < 0.0 THEN s := "-inf" END
+  ELSE
+    s := Strings.FromReal(x);
+    IF ~Strings.Cut(s, "E", digits, exponent) & ~Strings.Cut(s, "e", digits, exponent) THEN digits := s; exponent := "" END;
+    IF ~Strings.Contains(digits, ".") THEN digits := digits + ".0" END;
+    IF LEN(exponent) > 0 THEN exponent := "e" + exponent END;
+    s := digits + exponent
+  END
+RETURN s
+END RealText;
+
+(* n with that many digits. *)
+PROCEDURE Padded(n, size: INTEGER): STRING;
+VAR s: STRING;
+BEGIN s := Strings.FromInt(n); WHILE LEN(s) < size DO s := "0" + s END
+RETURN s
+END Padded;
+
+PROCEDURE InRange(n, low, high: INTEGER): BOOLEAN;
+RETURN (n >= low) & (n <= high)
+END InRange;
+
+(* Without the parts that its kind does not have. *)
+PROCEDURE Trim(VAR t: DateTime);
+BEGIN
+  IF t.kind = LocalTime THEN t.year := 0; t.month := 0; t.day := 0 END;
+  IF t.kind = LocalDate THEN t.hour := 0; t.minute := 0; t.second := 0; t.nanos := 0 END;
+  IF t.kind # OffsetDateTime THEN t.offsetMinutes := 0; t.offsetUnknown := FALSE END
+END Trim;
+
+PROCEDURE IsMoment(t: DateTime): BOOLEAN;
+RETURN InRange(t.kind, OffsetDateTime, LocalTime) & InRange(t.year, 0, LastYear) & InRange(t.month, 0, LastMonth) & InRange(t.hour, 0, LastHour) &
+       InRange(t.minute, 0, LastMinute) & InRange(t.second, 0, LeapSecond) & InRange(t.nanos, 0, LastNano) &
+       InRange(t.offsetMinutes, -LastOffset, LastOffset) & (~t.offsetUnknown OR (t.offsetMinutes = 0)) & InCalendar(t)
+END IsMoment;
+
+PROCEDURE DateTimeText(t: DateTime): STRING;
+VAR s, fraction: STRING; n: INTEGER;
+BEGIN
+  IF t.kind # LocalTime THEN s := Padded(t.year, YearDigits) + "-" + Padded(t.month, OtherDigits) + "-" + Padded(t.day, OtherDigits) END;
+  IF (t.kind = OffsetDateTime) OR (t.kind = LocalDateTime) THEN s := s + "T" END;
+  IF t.kind # LocalDate THEN
+    s := s + (Padded(t.hour, OtherDigits) + ":" + Padded(t.minute, OtherDigits) + ":" + Padded(t.second, OtherDigits));
+    IF t.nanos > 0 THEN
+      n := t.nanos; fraction := Padded(n, NanoDigits);
+      WHILE n MOD 10 = 0 DO n := n DIV 10; ASSERT(Strings.Substr(fraction, 0, LEN(fraction) - 1, fraction)) END;
+      s := s + ("." + fraction)
+    END
+  END;
+  IF t.kind = OffsetDateTime THEN
+    IF t.offsetUnknown THEN s := s + "-00:00"
+    ELSIF t.offsetMinutes = 0 THEN s := s + "Z"
+    ELSE
+      IF t.offsetMinutes < 0 THEN s := s + "-" ELSE s := s + "+" END;
+      s := s + (Padded(ABS(t.offsetMinutes) DIV HourMinutes, OtherDigits) + ":" + Padded(ABS(t.offsetMinutes) MOD HourMinutes, OtherDigits))
+    END
+  END
+RETURN s
+END DateTimeText;
+
+(* ---- A document as text ---- *)
+
+(* Whether dotted keys made the table. *)
+PROCEDURE IsDotted(v: Value; at: INTEGER): BOOLEAN;
+RETURN Field(v, at, KindAt) = Map + ByDots
+END IsDotted;
+
+(* In brackets, on one line. *)
+PROCEDURE PutInline(VAR g: Gather; v: Value);
+VAR i: INTEGER; item: Value; some: BOOLEAN;
+
+  PROCEDURE PutEntries(table: Value);
+  VAR i: INTEGER; item: Value;
+  BEGIN
+    i := 0;
+    WHILE Next(table, i, item) DO
+      IF IsDotted(v, item.at) THEN PutEntries(item)
+      ELSE
+        IF some THEN Put(g, ORD(",")); Put(g, 32) END;
+        some := TRUE; PutPath(g, v, v.at, item.at); PutWords(g, " = "); PutInline(g, item)
+      END
+    END
+  END PutEntries;
+
+BEGIN
+  i := 0;
+  CASE Kind(v) OF
+    Map: some := FALSE; Put(g, ORD("{")); PutEntries(v); Put(g, ORD("}"))
+  | Array:
+      Put(g, ORD("[")); WHILE Next(v, i, item) DO IF i > 1 THEN Put(g, ORD(",")); Put(g, 32) END; PutInline(g, item) END; Put(g, ORD("]"))
+  | String: PutTextOf(g, v, Field(v, v.at, FirstAt), Field(v, v.at, CountAt))
+  ELSE PutSource(g, v) END
+END PutInline;
+
+PROCEDURE HasLines(v: Value): BOOLEAN;
+VAR at, end: INTEGER;
+BEGIN
+  at := Field(v, v.at, FirstAt); end := at + Field(v, v.at, CountAt); WHILE (at < end) & (v.text[at] # 10) DO INC(at) END
+RETURN at < end
+END HasLines;
+
+(* What stands after = on its line, or on several with that indentation. *)
+PROCEDURE PutBeside(VAR g: Gather; v: Value; spaces: INTEGER);
+VAR line: Gather; data: BYTES; item: Value; i, k: INTEGER;
+BEGIN
+  IF (Kind(v) = Array) & (spaces > 0) THEN
+    PutInline(line, v); data := Gathered(line);
+    IF LEN(data) <= Wide THEN PutPart(g, data, 0, LEN(data))
+    ELSE
+      Put(g, ORD("[")); i := 0;
+      WHILE Next(v, i, item) DO Put(g, 10); FOR k := 1 TO spaces DO Put(g, 32) END; PutInline(g, item); Put(g, ORD(",")) END;
+      Put(g, 10); Put(g, ORD("]"))
+    END
+  ELSIF (Kind(v) = String) & (spaces > 0) THEN
+    IF HasLines(v) THEN PutWords(g, "\"\"\"\n"); PutEscaped(g, SourceOf(v), TRUE); PutWords(g, "\"\"\"") ELSE PutInline(g, v) END
+  ELSE PutInline(g, v) END
+END PutBeside;
+
+(* The bytes of the key of the node at, as it is written. Beyond Wide the exact number does not matter. *)
+PROCEDURE WrittenSize(v: Value; at: INTEGER): INTEGER;
+VAR g: Gather; count: INTEGER;
+BEGIN
+  count := Field(v, at, KeySize);
+  IF (count <= Wide) & (BareCount(v.text, Field(v, at, KeyAt), count) < count) THEN PutKey(g, v, at); count := Size(g) END
+RETURN count
+END WrittenSize;
+
+(* Whether the path from top to the node at is too long to be repeated in headers that nobody wrote. What was read has a line, and
+   its path is in that. *)
+PROCEDURE IsLongNew(v: Value; top, at: INTEGER): BOOLEAN;
+VAR size: INTEGER;
+BEGIN
+  size := 0;
+  IF Field(v, at, LineAt) = 0 THEN
+    WHILE (at # top) & (size <= Wide + 1) DO
+      IF KindOf(v, Field(v, at, ParentAt)) = Map THEN INC(size, WrittenSize(v, at) + 1) END;      (* with the dot *)
+      at := Field(v, at, ParentAt)
+    END;
+    DEC(size)                              (* One dot fewer than keys. *)
+  END
+RETURN size > Wide
+END IsLongNew;
+
+(* 0 for a value in a line of its table, 1 for a table with its own header, 2
+   for an array of such tables. *)
+PROCEDURE SectionOf(v: Value; top: INTEGER): INTEGER;
+VAR i, section: INTEGER; item: Value;
+BEGIN
+  section := 0;
+  IF Field(v, v.at, KindAt) = Map THEN section := 1
+  ELSIF (Field(v, v.at, KindAt) = Array) & (Count(v) > 0) THEN
+    section := 2; i := 0; WHILE Next(v, i, item) DO IF Kind(item) # Map THEN section := 0 END END
+  END;
+  IF (section > 0) & IsLongNew(v, top, v.at) THEN section := 0 END
+RETURN section
+END SectionOf;
+
+(* Whether something stands in lines below the header of the table. *)
+PROCEDURE HasEntry(table: Value; top: INTEGER): BOOLEAN;
+VAR i: INTEGER; item: Value; found: BOOLEAN;
+BEGIN
+  found := FALSE; i := 0;
+  WHILE ~found & Next(table, i, item) DO found := IsDotted(item, item.at) OR (SectionOf(item, top) = 0) END
+RETURN found
+END HasEntry;
+
+(* The entries of one line in table, which is the one at base or made by dotted keys below its header. *)
+PROCEDURE PutEntries(VAR g: Gather; table: Value; top, base, spaces: INTEGER);
+VAR i: INTEGER; item: Value;
+BEGIN
+  i := 0;
+  WHILE Next(table, i, item) DO
+    IF IsDotted(item, item.at) THEN PutEntries(g, item, top, base, spaces)
+    ELSIF SectionOf(item, top) = 0 THEN PutPath(g, item, base, item.at); PutWords(g, " = "); PutBeside(g, item, spaces); Put(g, 10) END
+  END
+END PutEntries;
+
+PROCEDURE PutHeader(VAR g: Gather; v: Value; top, at: INTEGER; many: BOOLEAN);
+BEGIN
+  IF Size(g) > 0 THEN Put(g, 10) END;
+  IF many THEN PutWords(g, "[[") ELSE PutWords(g, "[") END;
+  PutPath(g, v, top, at); IF many THEN PutWords(g, "]]\n") ELSE PutWords(g, "]\n") END
+END PutHeader;
+
+(* The tables in table, each with its header. A reader meets those that have dotted keys first, in the lines above, so they come
+   first here too: then a text that was written, read and written again is the same. *)
+PROCEDURE PutSections(VAR g: Gather; table: Value; top, spaces: INTEGER);
+VAR i, k, section: INTEGER; item, part: Value;
+BEGIN
+  i := 0; WHILE Next(table, i, item) DO IF IsDotted(item, item.at) THEN PutSections(g, item, top, spaces) END END;
+  i := 0;
+  WHILE Next(table, i, item) DO
+    section := SectionOf(item, top); k := 0;
+    IF section = 1 THEN
+      (* Without a line of its own it needs no header, unless it is empty. *)
+      IF (Count(item) = 0) OR HasEntry(item, top) THEN PutHeader(g, item, top, item.at, FALSE) END;
+      PutEntries(g, item, top, item.at, spaces); PutSections(g, item, top, spaces)
+    ELSIF section = 2 THEN
+      WHILE Next(item, k, part) DO
+        PutHeader(g, part, top, part.at, TRUE); PutEntries(g, part, top, part.at, spaces); PutSections(g, part, top, spaces)
+      END
+    END
+  END
+END PutSections;
+
+(** The same as `FormatIndented`, as the bytes of the UTF-8 text. *)
+PROCEDURE FormatBytes*(v: Value; spaces: INTEGER): BYTES;
+VAR g: Gather;
+BEGIN
+  IF Kind(v) = Map THEN PutEntries(g, v, v.at, v.at, spaces); PutSections(g, v, v.at, spaces) ELSIF Kind(v) # None THEN PutBeside(g, v, spaces) END
+RETURN Gathered(g)
+END FormatBytes;
+
+(** A value as TOML that a reader of 1.0 understands too. A table is written as a file: first its values, then its tables with their
+    headers, both in their order. What was in brackets in the file that was read stays in brackets, and what had dotted keys keeps
+    them. A new table of a Builder or of `Set` gets a header, or braces if its path has more than 100 bytes. An array that is longer
+    than 100 bytes takes a line for each value, indented by `spaces`, and a text of several lines takes several. With 0 spaces each
+    takes one line.
+
+    Numbers, dates and times keep the text that they had, but a time without seconds gets :00. Any other value than a table is
+    written as it stands after the =. Empty for a Value that nothing was read into. *)
+PROCEDURE FormatIndented*(v: Value; spaces: INTEGER): STRING;
+VAR data: BYTES;
+BEGIN data := FormatBytes(v, spaces)
+RETURN Decoded(data, 0, LEN(data))
+END FormatIndented;
+
+(** A value as TOML, with every array and text on one line: the same as `FormatIndented` with 0. *)
+PROCEDURE Format*(v: Value): STRING;
+RETURN FormatIndented(v, 0)
+END Format;
+
+END TOML.

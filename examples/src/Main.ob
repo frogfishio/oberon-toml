@@ -1,0 +1,45 @@
+MODULE Main;
+IMPORT TOML, C := IO.Console, Text;
+
+CONST Service = """
+  title = "demo"
+
+  [server]
+  host = "localhost"
+  timeout = 3
+
+  [[routes]]
+  path = "/"
+
+  [[routes]]
+  path = "/admin"
+  workers = 2
+  """;
+
+PROCEDURE Say(s: STRING);
+VAR ignored: INTEGER;
+BEGIN ignored := C.PrintLine(s)
+END Say;
+
+PROCEDURE main(): INTEGER;
+VAR doc, routes, route: TOML.Value; err: TOML.Error; port, i, status: INTEGER;
+BEGIN
+  status := TOML.Parse(Service, doc, err);              (* or LoadFile("service.toml", doc, err) *)
+  IF status # TOML.Ok THEN Say(TOML.Explain(err))
+  ELSE
+    port := 80;                                         (* stays if the file has none *)
+    status := TOML.GetInt(doc, "server.port", port);
+    IF status = TOML.Missing THEN status := TOML.Ok END;
+    IF status # TOML.Ok THEN Say("server.port: " + TOML.Describe(status)) END;
+    Say(TOML.TextOr(doc, "server.host", "?") + ":" + Text.FromInt(port));
+
+    i := 0;
+    IF TOML.Get(doc, "routes", routes) = TOML.Ok THEN
+      WHILE TOML.Next(routes, i, route) DO
+        Say("line " + Text.FromInt(TOML.Line(route)) + ": " + TOML.TextOr(route, "path", "?") +
+            " has " + Text.FromInt(TOML.IntOr(route, "workers", 1)))
+      END
+    END
+  END
+RETURN status END main;
+END Main.

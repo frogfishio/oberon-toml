@@ -1,0 +1,223 @@
+MODULE TOML;
+(* Numbers, dates, times, true and false: what is one word in the file. *)
+IMPORT SYSTEM, Math, Numbers := Text.Real, Parsing := Text.Parse;
+
+CONST
+  (* LIMITS.md#fixed-by-the-standard *)
+  LastYear = 9999; LastMonth = 12; LastHour = 23; LastMinute = 59; LeapSecond = 60; LastNano = 999999999;
+  HourMinutes = LastMinute + 1; DayMinutes = (LastHour + 1) * HourMinutes; LastOffset = DayMinutes - 1;
+  YearDigits = 4; OtherDigits = 2; NanoDigits = 9;
+
+(* digits { ["_"] digit }, from at. *)
+PROCEDURE SkipDigits(p: Parser; base: INTEGER; VAR n: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := DigitOf(Peek(p, n), base) >= 0;
+  WHILE ok & ((DigitOf(Peek(p, n), base) >= 0) OR (Peek(p, n) = ORD("_"))) DO
+    IF Peek(p, n) = ORD("_") THEN INC(n); ok := DigitOf(Peek(p, n), base) >= 0 ELSE INC(n) END
+  END
+RETURN ok
+END SkipDigits;
+
+(* The digits from first to before end. It counts down, as the lowest integer
+   has no positive counterpart. *)
+PROCEDURE ReadInteger(VAR p: Parser; first, end, base: INTEGER; negative: BOOLEAN; VAR value: INTEGER);
+VAR i, digit, sum: INTEGER; fits: BOOLEAN;
+BEGIN
+  sum := 0; i := first; fits := TRUE;
+  WHILE fits & (i < end) DO
+    digit := DigitOf(Peek(p, i), base);
+    IF digit >= 0 THEN fits := Math.Multiply(sum, base, sum) & Math.Subtract(sum, digit, sum) END;
+    INC(i)
+  END;
+  IF fits & ~negative THEN fits := Math.Subtract(0, sum, sum) END;
+  IF fits THEN value := sum ELSE Fail(p, Overflow, NoReason, p.at) END
+END ReadInteger;
+
+(* The bits of a float. One that is too large is infinite, as in IEEE 754. *)
+PROCEDURE ReadFloat(VAR p: Parser; end: INTEGER; negative: BOOLEAN): INTEGER;
+VAR s: Numbers.Scanner; x: REAL; i, at, status, bits: INTEGER; fed: BOOLEAN;
+BEGIN
+  Numbers.Start(s, 0); fed := TRUE;
+  FOR i := 0 TO end - 1 DO
+    IF Peek(p, i) # ORD("_") THEN fed := Numbers.Feed(s, Peek(p, i)) & fed END
+  END;
+  status := Numbers.Finish(s, x, at);
+  IF status = Parsing.Overflow THEN bits := Infinity; IF negative THEN bits := NegativeInfinity END
+  ELSE ASSERT(fed & (status = Parsing.Ok)); bits := SYSTEM.VAL(INTEGER, SYSTEM.VAL(UINT64, x)) END
+RETURN bits
+END ReadFloat;
+
+PROCEDURE IsWord(p: Parser; from, end: INTEGER; word: STRING): BOOLEAN;
+VAR i: INTEGER; same: BOOLEAN;
+BEGIN
+  same := end - from = LEN(word); i := 0;
+  WHILE same & (i < LEN(word)) DO same := Peek(p, from + i) = ORD(word[i]); INC(i) END
+RETURN same
+END IsWord;
+
+(* The number in the next end bytes. *)
+PROCEDURE ReadNumber(VAR p: Parser; end: INTEGER; n: Node);
+VAR from, i, b, base: INTEGER; negative, ok, whole: BOOLEAN;
+BEGIN
+  b := Peek(p, 0); negative := b = ORD("-"); from := 0; base := 10;
+  IF negative OR (b = ORD("+")) THEN from := 1 END;
+  IF IsWord(p, from, end, "inf") THEN
+    n.kind := Float; n.number := Infinity; IF negative THEN n.number := NegativeInfinity END
+  ELSIF IsWord(p, from, end, "nan") THEN
+    n.kind := Float; n.number := NotANumber; IF negative THEN n.number := NegativeNotANumber END
+  ELSE
+    b := Peek(p, 1);
+    IF (from = 0) & (Peek(p, 0) = ORD("0")) THEN
+      IF b = ORD("x") THEN base := 16 ELSIF b = ORD("o") THEN base := 8 ELSIF b = ORD("b") THEN base := 2 END;
+      IF base # 10 THEN from := 2 END
+    END;
+    i := from; ok := SkipDigits(p, base, i); whole := i = end;
+    IF ok & (base = 10) & (Peek(p, from) = ORD("0")) & (i - from > 1) THEN Fail(p, Syntax, LeadingZero, p.at)
+    ELSIF ok & (base = 10) & ~whole THEN
+      IF Peek(p, i) = ORD(".") THEN INC(i); ok := SkipDigits(p, 10, i) END;
+      IF ok & ((Peek(p, i) = ORD("e")) OR (Peek(p, i) = ORD("E"))) THEN
+        INC(i); IF (Peek(p, i) = ORD("+")) OR (Peek(p, i) = ORD("-")) THEN INC(i) END;
+        ok := SkipDigits(p, 10, i)
+      END
+    END;
+    IF ~ok OR (i # end) THEN Fail(p, Syntax, BadNumber, p.at)
+    ELSIF whole THEN n.kind := Integer; ReadInteger(p, from, end, base, negative, n.number)
+    ELSIF p.status = Ok THEN n.kind := Float; n.number := ReadFloat(p, end, negative) END
+  END
+END ReadNumber;
+
+(* Exactly count digits. *)
+PROCEDURE Fixed(p: Parser; count: INTEGER; VAR at, value: INTEGER): BOOLEAN;
+VAR end, digit: INTEGER; ok: BOOLEAN;
+BEGIN
+  end := at + count; value := 0; ok := TRUE;
+  WHILE ok & (at < end) DO
+    digit := DigitOf(Peek(p, at), 10); ok := digit >= 0;
+    IF ok THEN value := 10 * value + digit; INC(at) END
+  END
+RETURN ok
+END Fixed;
+
+PROCEDURE Sign(p: Parser; ch: CHAR; VAR at: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN ok := Peek(p, at) = ORD(ch); IF ok THEN INC(at) END
+RETURN ok
+END Sign;
+
+PROCEDURE DaysIn(year, month: INTEGER): INTEGER;
+VAR days: INTEGER;
+BEGIN
+  days := 31;
+  IF (month = 4) OR (month = 6) OR (month = 9) OR (month = 11) THEN days := 30
+  ELSIF month = 2 THEN
+    days := 28; IF (year MOD 4 = 0) & ((year MOD 100 # 0) OR (year MOD 400 = 0)) THEN days := 29 END
+  END
+RETURN days
+END DaysIn;
+
+(* A leap second is the last second of a month in UTC. Without an offset any
+   minute can be that one. *)
+PROCEDURE SecondFits(t: DateTime): BOOLEAN;
+VAR minute, day: INTEGER;
+BEGIN
+  minute := HourMinutes * t.hour + t.minute - t.offsetMinutes;
+  day := t.day + minute DIV DayMinutes
+RETURN (t.second < LeapSecond) OR
+       (t.second = LeapSecond) & ((t.kind # OffsetDateTime) OR
+                          (minute MOD DayMinutes = DayMinutes - 1) & ((day = 0) OR (day = DaysIn(t.year, t.month))))
+END SecondFits;
+
+PROCEDURE InCalendar(t: DateTime): BOOLEAN;
+RETURN ((t.kind = LocalTime) OR (t.month >= 1) & (t.month <= LastMonth) & (t.day >= 1) & (t.day <= DaysIn(t.year, t.month))) &
+       (t.hour <= LastHour) & (t.minute <= LastMinute) & SecondFits(t)
+END InCalendar;
+
+(* Since TOML 1.1 the seconds may be left out. *)
+PROCEDURE ReadTime(p: Parser; VAR at: INTEGER; VAR t: DateTime): BOOLEAN;
+VAR ok: BOOLEAN; unit, digit: INTEGER;
+BEGIN
+  ok := Fixed(p, OtherDigits, at, t.hour) & Sign(p, ":", at) & Fixed(p, OtherDigits, at, t.minute);
+  IF ok & Sign(p, ":", at) THEN
+    ok := Fixed(p, OtherDigits, at, t.second);
+    IF ok & Sign(p, ".", at) THEN
+      ok := DigitOf(Peek(p, at), 10) >= 0; unit := (LastNano + 1) DIV 10;
+      WHILE DigitOf(Peek(p, at), 10) >= 0 DO
+        digit := DigitOf(Peek(p, at), 10); INC(t.nanos, digit * unit); unit := unit DIV 10; INC(at)
+      END
+    END
+  END
+RETURN ok
+END ReadTime;
+
+(* An offset from UTC, if there is one. *)
+PROCEDURE ReadOffset(p: Parser; VAR at: INTEGER; VAR t: DateTime; VAR valid: BOOLEAN): BOOLEAN;
+VAR ok, west: BOOLEAN; hours, minutes: INTEGER;
+BEGIN
+  ok := TRUE; west := Peek(p, at) = ORD("-"); valid := TRUE;
+  IF Sign(p, "Z", at) OR Sign(p, "z", at) THEN t.kind := OffsetDateTime
+  ELSIF Sign(p, "+", at) OR Sign(p, "-", at) THEN
+    t.kind := OffsetDateTime;
+    ok := Fixed(p, OtherDigits, at, hours) & Sign(p, ":", at) & Fixed(p, OtherDigits, at, minutes);
+    IF ok THEN
+      valid := (hours <= LastHour) & (minutes <= LastMinute);
+      t.offsetMinutes := HourMinutes * hours + minutes; t.offsetUnknown := west & (t.offsetMinutes = 0);
+      IF west THEN t.offsetMinutes := -t.offsetMinutes END
+    END
+  END
+RETURN ok
+END ReadOffset;
+
+PROCEDURE IsWordByte(b: INTEGER): BOOLEAN;
+RETURN IsBare(b) OR (b = ORD("+")) OR (b = ORD(".")) OR (b = ORD(":"))
+END IsWordByte;
+
+PROCEDURE ReadDateTime(VAR p: Parser; n: Node);
+VAR t: DateTime; at: INTEGER; ok, valid: BOOLEAN;
+BEGIN
+  at := 0; valid := TRUE;
+  IF Peek(p, 2) = ORD(":") THEN t.kind := LocalTime; ok := ReadTime(p, at, t)
+  ELSE
+    t.kind := LocalDate;
+    ok := Fixed(p, YearDigits, at, t.year) & Sign(p, "-", at) & Fixed(p, OtherDigits, at, t.month) &
+          Sign(p, "-", at) & Fixed(p, OtherDigits, at, t.day);
+    IF ok & ((Peek(p, at) = ORD("T")) OR (Peek(p, at) = ORD("t")) OR
+             (Peek(p, at) = 32) & (DigitOf(Peek(p, at + 1), 10) >= 0)) THEN
+      INC(at); t.kind := LocalDateTime;
+      ok := ReadTime(p, at, t) & ReadOffset(p, at, t, valid)
+    END
+  END;
+  IF ~ok OR IsWordByte(Peek(p, at)) THEN Fail(p, Syntax, BadDate, p.at)
+  ELSIF ~valid OR ~InCalendar(t) THEN Fail(p, Syntax, NoSuchDate, p.at)
+  ELSE
+    n.kind := t.kind; n.nanos := t.nanos; n.offset := t.offsetMinutes + ZoneBias; IF t.offsetUnknown THEN n.offset := 0 END;
+    n.number := ((((t.year * 16 + t.month) * 32 + t.day) * 32 + t.hour) * 64 + t.minute) * 64 + t.second;
+    INC(p.at, at)
+  END
+END ReadDateTime;
+
+PROCEDURE WordEnd(src: BYTES; at: INTEGER): INTEGER;
+BEGIN WHILE (at < LEN(src)) & IsWordByte(src[at]) DO INC(at) END
+RETURN at
+END WordEnd;
+
+(* A value that is one word: a number, a date, true or false. *)
+PROCEDURE ReadWord(VAR p: Parser; n: Node);
+VAR end, b, start: INTEGER;
+BEGIN
+  start := p.at; end := WordEnd(p.src, start) - start;
+  b := Peek(p, 0);
+  IF IsWord(p, 0, end, "true") THEN n.kind := Boolean; n.number := 1; INC(p.at, end)
+  ELSIF IsWord(p, 0, end, "false") THEN n.kind := Boolean; INC(p.at, end)
+  ELSIF (DigitOf(b, 10) >= 0) & (DigitOf(Peek(p, 1), 10) >= 0) &
+        ((Peek(p, 2) = ORD(":")) OR (Peek(p, 4) = ORD("-")) & (DigitOf(Peek(p, 2), 10) >= 0) & (DigitOf(Peek(p, 3), 10) >= 0)) THEN
+    ReadDateTime(p, n)
+  ELSIF (DigitOf(b, 10) >= 0) OR (b = ORD("+")) OR (b = ORD("-")) OR
+        IsWord(p, 0, end, "inf") OR IsWord(p, 0, end, "nan") THEN
+    ReadNumber(p, end, n); INC(p.at, end)
+  ELSE Fail(p, Syntax, WantValue, p.at) END;
+  CheckSize(p, p.at - start, start);
+  n.text.start := start; n.text.count := p.at - start
+END ReadWord;
+
+END TOML.

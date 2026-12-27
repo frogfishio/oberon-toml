@@ -1,0 +1,198 @@
+MODULE TOML;
+IMPORT Bytes, Math;
+(* Changing a document. A Value never changes in place, so another variable
+   that holds it keeps what it has: each change makes the nodes of the document
+   again. *)
+
+(* What is in a file besides its keys and values, or was changed, stays in the
+   text of a document until it is more than half of it, and then goes. *)
+CONST Spare = 1024;   (* LIMITS.md#blocks-for-copying *)
+
+(* Make n the value v, with all that is in it. The text of v begins at base in
+   that of p. Without places its lines are 0. *)
+PROCEDURE Thaw(VAR p: Parser; v: Value; base: INTEGER; places: BOOLEAN; n: Node);
+VAR i: INTEGER; item: Value; child: Node; key: Bytes.Range;
+BEGIN
+  n.kind := Kind(v); n.number := NumberOf(v, v.at);
+  n.nanos := Field(v, v.at, NanosAt); n.offset := Field(v, v.at, OffsetAt);
+  n.line := 0; n.column := 0; IF places THEN n.line := Line(v); n.column := Column(v) END;
+  IF n.kind > Array THEN n.text.start := base + Field(v, v.at, FirstAt); n.text.count := Field(v, v.at, CountAt); INC(p.live, n.text.count)
+  ELSE
+    IF Field(v, v.at, KindAt) >= ByDots THEN n.state := Dotted
+    ELSIF Field(v, v.at, KindAt) < InBrackets THEN n.state := Header; IF n.kind = Array THEN n.state := Tables END
+    ELSE n.state := Inline; IF n.kind = Array THEN n.state := Static END END;
+    i := 0;
+    WHILE (p.status = Ok) & Next(v, i, item) DO
+      IF n.kind = Map THEN
+        key.start := base + Field(v, item.at, KeyAt); key.count := Field(v, item.at, KeySize); INC(p.live, key.count);
+        child := AddNamed(p, n, key, 0)
+      ELSE child := Add(p, n, 0) END;
+      IF child # NIL THEN Thaw(p, item, base, places, child) END
+    END
+  END
+END Thaw;
+
+(* The child of n that a step leads to. NIL if there is none. *)
+PROCEDURE Child(p: Parser; n: Node; name: Bytes.Range; index: INTEGER): Node;
+VAR child: Node;
+BEGIN
+  IF index < 0 THEN child := Find(p, n, name)
+  ELSE child := n.first; WHILE (child # NIL) & (index > 0) DO child := child.next; DEC(index) END END
+RETURN child
+END Child;
+
+PROCEDURE Detach(p: Parser; n: Node);
+VAR parent, child, before: Node;
+BEGIN
+  parent := n.parent; before := NIL; child := parent.first; parent.root := NIL; DEC(parent.count);
+  WHILE child # NIL DO
+    IF child = n THEN
+      IF before = NIL THEN parent.first := n.next ELSE before.next := n.next END
+    ELSE
+      before := child;
+      IF parent.kind = Map THEN child.left := NIL; child.right := NIL; child.level := 0; Insert(p, parent.root, child) END
+    END;
+    child := child.next
+  END;
+  parent.last := before
+END Detach;
+
+(* Find the node of the path, and make what is missing unless remove. *)
+PROCEDURE Follow(VAR p, steps: Parser; remove: BOOLEAN; VAR n: Node): INTEGER;
+VAR status, index, kind, i, start: INTEGER; name: Bytes.Range; child: Node; valid: BOOLEAN;
+BEGIN
+  status := Ok; steps.at := 0;
+  WHILE (status = Ok) & (steps.at < LEN(steps.src)) DO
+    valid := NextStep(steps, name, index); ASSERT(valid);
+    IF index < 0 THEN                          (* The name belongs to the text of p from now on. *)
+      start := LEN(p.src) + Size(p.extra); FOR i := 0 TO name.count - 1 DO Put(p.extra, ByteAt(steps, name.start + i)) END;
+      name.start := start
+    END;
+    kind := Array; IF index < 0 THEN kind := Map END;
+    IF (n.kind = None) & ~remove THEN n.kind := kind; n.state := Header; IF kind = Array THEN n.state := Tables END END;
+    IF n.kind = None THEN status := Missing
+    ELSIF n.kind # kind THEN status := WrongType
+    ELSE
+      child := Child(p, n, name, index);
+      IF (child = NIL) & (remove OR (index > n.count)) THEN status := Missing
+      ELSIF child = NIL THEN
+        IF index < 0 THEN child := AddNamed(p, n, name, 0) ELSE child := Add(p, n, 0) END;
+        IF child = NIL THEN status := p.status ELSE child.line := 0; child.column := 0 END
+      END;
+      n := child
+    END
+  END
+RETURN status
+END Follow;
+
+PROCEDURE IsPath(VAR steps: Parser): BOOLEAN;
+VAR name: Bytes.Range; index: INTEGER; valid: BOOLEAN;
+BEGIN valid := TRUE; WHILE valid & (steps.at < LEN(steps.src)) DO valid := NextStep(steps, name, index) END
+RETURN valid
+END IsPath;
+
+PROCEDURE Change(VAR doc: Value; path: STRING; item: Value; remove: BOOLEAN): INTEGER;
+VAR p, steps: Parser; n, above: Node; v: Value; status: INTEGER;
+BEGIN
+  steps.src := Encoded(path);
+  IF ~IsPath(steps) THEN status := InvalidPath
+  ELSE
+    p.limits.depth := MaxDepth; p.limits.entries := MaxBytes;
+    p.src := doc.text; IF ~remove THEN p.src := p.src + item.text END;
+    p.root := Add(p, NIL, 0);
+    IF p.root # NIL THEN p.root.line := 0; p.root.column := 0; IF Kind(doc) # None THEN Thaw(p, doc, 0, TRUE, p.root) END END;
+    status := p.status; n := p.root;
+    IF status = Ok THEN status := Follow(p, steps, remove, n) END;
+    IF status = Ok THEN
+      above := n.parent;
+      IF remove THEN Detach(p, n)
+      ELSE n.first := NIL; n.last := NIL; n.count := 0; n.root := NIL; n.state := Implied;
+        Thaw(p, item, LEN(doc.text), FALSE, n);
+        (* The dots were those of its old place. Here they would repeat the new name in each line. *)
+        IF n.state = Dotted THEN n.state := Header END
+      END;
+      WHILE above # NIL DO Settle(above); above := above.parent END;
+      status := p.status
+    END;
+    IF status = Ok THEN
+      Freeze(p, LEN(p.src) > Math.Min(2 * p.live + Spare, MaxBytes), v);   (* LIMITS.md#one-gibibyte *)
+      (* LIMITS.md#one-gibibyte *)
+      IF LEN(v.text) <= 2 * MaxBytes THEN doc := v ELSE status := TooLarge END
+    END;
+    Release(p)
+  END
+RETURN status
+END Change;
+
+(* ---- The calls ---- *)
+
+(** Put a value at `path`: in place of the one that is there, or as a new key after the others, or at the end of an array with the
+    position that its `Count` gives. Tables and arrays that the path needs are made. A `doc` that nothing was read into becomes a
+    new document. `Get` says how a path is written.
+
+    Missing for a position beyond the end, WrongType if the path goes through something that has no parts, InvalidPath as for `Get`,
+    TooLarge beyond MaxDepth, or if the keys and texts of the document have more than twice MaxBytes, and InvalidState if nothing
+    was read into `item`. `doc` changes only on Ok, and other variables that hold the document keep what they have. `Line` and
+    `Column` of what is new are 0.
+
+    Each call makes the whole document again. To make many changes, use a Builder. *)
+PROCEDURE Set*(VAR doc: Value; path: STRING; item: Value): INTEGER;
+VAR status: INTEGER;
+BEGIN IF Kind(item) = None THEN status := InvalidState ELSE status := Change(doc, path, item, FALSE) END
+RETURN status
+END Set;
+
+(* The one value that is in b. *)
+PROCEDURE SetBuilt(VAR doc: Value; path: STRING; VAR b: Builder): INTEGER;
+VAR item: Value; err: Error; status: INTEGER;
+BEGIN status := FinishValue(b, item, err); IF status = Ok THEN status := Change(doc, path, item, FALSE) END
+RETURN status
+END SetBuilt;
+
+(** Put an integer at `path`. The rest is as with `Set`. *)
+PROCEDURE SetInt*(VAR doc: Value; path: STRING; x: INTEGER): INTEGER;
+VAR b: Builder;
+BEGIN AddInt(b, x)
+RETURN SetBuilt(doc, path, b)
+END SetInt;
+
+(** Put a float at `path`, as `AddReal`. The rest is as with `Set`. *)
+PROCEDURE SetReal*(VAR doc: Value; path: STRING; x: REAL): INTEGER;
+VAR b: Builder;
+BEGIN AddReal(b, x)
+RETURN SetBuilt(doc, path, b)
+END SetReal;
+
+(** Put true or false at `path`. The rest is as with `Set`. *)
+PROCEDURE SetBool*(VAR doc: Value; path: STRING; x: BOOLEAN): INTEGER;
+VAR b: Builder;
+BEGIN AddBool(b, x)
+RETURN SetBuilt(doc, path, b)
+END SetBool;
+
+(*! Which of the two texts is the path? The first. Exchanged, the call compiles, and if the text can be read as a path it makes a
+    new key and gives Ok. *)
+(** Put a text at `path`. The rest is as with `Set`. *)
+PROCEDURE SetText*(VAR doc: Value; path: STRING; x: STRING): INTEGER;
+VAR b: Builder;
+BEGIN AddText(b, x)
+RETURN SetBuilt(doc, path, b)
+END SetText;
+
+(** Put a date, a time or both at `path`. InvalidValue if there is no such date or time. The rest is as with `Set`. *)
+PROCEDURE SetDateTime*(VAR doc: Value; path: STRING; x: DateTime): INTEGER;
+VAR b: Builder;
+BEGIN AddDateTime(b, x)
+RETURN SetBuilt(doc, path, b)
+END SetDateTime;
+
+(** Take the value at `path` away, with its key. Missing if there is none, WrongType and InvalidPath as for `Get`. The empty path
+    empties `doc`. `doc` changes only on Ok. Each call makes the whole document again. *)
+PROCEDURE Remove*(VAR doc: Value; path: STRING): INTEGER;
+VAR item, empty: Value; status: INTEGER;
+BEGIN
+  IF LEN(path) = 0 THEN IF Kind(doc) = None THEN status := Missing ELSE doc := empty; status := Ok END
+  ELSE status := Change(doc, path, item, TRUE) END
+RETURN status
+END Remove;
+END TOML.

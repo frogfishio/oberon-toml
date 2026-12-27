@@ -1,0 +1,59 @@
+MODULE TOML;
+(* The calls with a file. *)
+IMPORT Files := IO.Files, IO;
+
+(** Read a file as `LoadFile` does, but with your own limits. InvalidRange if one of them is below 0 or over its highest value.
+    `doc` changes only on Ok. `err` is always set. *)
+PROCEDURE LoadFileWithin*(path: STRING; limits: Limits; VAR doc: Value; VAR err: Error): INTEGER;
+VAR data: BYTES; report: Files.Report; status: INTEGER;
+BEGIN
+  err.name := path;
+  IF ~Fits(limits) THEN Refuse(err, InvalidRange, NoReason); status := InvalidRange
+  ELSIF Files.ReadAll(path, limits.bytes, data, report) = IO.Ok THEN status := Run(data, limits, doc, err)
+  ELSE
+    CASE report.reason OF
+      Files.Missing: Refuse(err, FileMissing, NoReason)
+    | Files.TooLarge: Refuse(err, TooLarge, ManyBytes)
+    | Files.NoMemory: Refuse(err, NoSpace, NoReason)
+    | Files.Denied: Refuse(err, CannotRead, Denied)
+    | Files.IsDirectory: Refuse(err, CannotRead, IsDirectory)
+    | Files.InvalidPath: Refuse(err, CannotRead, BadName)
+    ELSE Refuse(err, CannotRead, NoReason) END;
+    status := err.code
+  END
+RETURN status
+END LoadFileWithin;
+
+(** Read a TOML file, in TOML 1.0 or 1.1, with the limits of `Defaults`. `doc` changes only on Ok, so it is safe to load again into
+    the same variable. `err` is always set. *)
+PROCEDURE LoadFile*(path: STRING; VAR doc: Value; VAR err: Error): INTEGER;
+VAR limits: Limits;
+BEGIN Defaults(limits)
+RETURN LoadFileWithin(path, limits, doc, err)
+END LoadFile;
+
+(*! Does a person edit this file by hand? The comments and blank lines in it are lost, and tables can change their places, for only
+    the values are in `doc`. For a file that belongs to your users, tell them what to change, or write to a file of your own. *)
+(** Write a document to a file, as `FormatIndented` with 2 spaces. Other programs see the old file or the new one, never a part, and
+    a failure leaves the old one.
+
+    InvalidState for a `doc` that nothing was read into, WrongType for one that is no table, and CannotWrite for everything else.
+    `err` is always set. *)
+PROCEDURE SaveFile*(path: STRING; doc: Value; VAR err: Error): INTEGER;
+VAR report: Files.Report;
+BEGIN
+  err.name := path; Refuse(err, Ok, NoReason);
+  IF Kind(doc) = None THEN Refuse(err, InvalidState, IsNone)
+  ELSIF Kind(doc) # Map THEN Refuse(err, WrongType, WantTable)
+  ELSIF Files.Replace(path, FormatBytes(doc, 2), report) # IO.Ok THEN
+    CASE report.reason OF
+      Files.Missing: Refuse(err, CannotWrite, NoFolder)
+    | Files.Denied: Refuse(err, CannotWrite, WriteDenied)
+    | Files.IsDirectory: Refuse(err, CannotWrite, IsDirectory)
+    | Files.InvalidPath: Refuse(err, CannotWrite, BadName)
+    | Files.StorageFull: Refuse(err, CannotWrite, DiskFull)
+    ELSE Refuse(err, CannotWrite, NoReason) END
+  END
+RETURN err.code
+END SaveFile;
+END TOML.

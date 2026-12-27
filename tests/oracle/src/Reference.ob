@@ -1,0 +1,466 @@
+MODULE Reference;
+(* A second reader of TOML 1.1, to compare @oberon/toml with. It is written from
+   the specification, toml.io/en/v1.1.0, and shares no code and no idea of how to
+   read with the library: it works on characters, takes a word up to what ends it
+   and then looks at what the word is, keeps every value in one flat list, and
+   rounds numbers by dividing whole numbers of any size. It is slow and small.
+   tests/oracle checks it against stored answers of a third reader. *)
+IMPORT SYSTEM, Text, Numbers;
+
+CONST
+  Most = 70000;           (* Characters of a document. *)
+  Nodes = 9000;
+
+  (* What a value is. *)
+  Leaf = 0; Table = 1; List = 2;
+  (* Who may still add to it. *)
+  Path = 0;               (* Named on the way of a [header] only. *)
+  Header = 1; Dotted = 2;
+  Closed = 3;             (* Written in brackets. *)
+  Tables = 4;             (* A list made by [[header]]. *)
+
+
+TYPE
+  Node = RECORD parent, kind, how: INTEGER; key, shown: STRING END;
+
+VAR
+  text: ARRAY Most OF INTEGER; size, at: INTEGER;
+  nodes: ARRAY Nodes OF Node; count: INTEGER;
+  ok: BOOLEAN;
+
+(* ---- What is there ---- *)
+
+PROCEDURE Refuse;
+BEGIN ok := FALSE; at := size
+END Refuse;
+
+PROCEDURE C(ahead: INTEGER): INTEGER;
+VAR c: INTEGER;
+BEGIN c := -1; IF at + ahead < size THEN c := text[at + ahead] END
+RETURN c
+END C;
+
+PROCEDURE Is(ch: CHAR): BOOLEAN;
+RETURN C(0) = ORD(ch)
+END Is;
+
+PROCEDURE Want(ch: CHAR);
+BEGIN IF Is(ch) THEN INC(at) ELSE Refuse END
+END Want;
+
+PROCEDURE Among(c: INTEGER; set: STRING): BOOLEAN;
+VAR i: INTEGER; found: BOOLEAN;
+BEGIN found := FALSE; FOR i := 0 TO LEN(set) - 1 DO found := found OR (ORD(set[i]) = c) END
+RETURN found
+END Among;
+
+PROCEDURE Digit(c: INTEGER): BOOLEAN;
+RETURN (c >= 48) & (c <= 57)
+END Digit;
+
+(* The worth of a digit, or 99. *)
+PROCEDURE Worth(c: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  n := 99; IF Digit(c) THEN n := c - 48 ELSIF (c >= 65) & (c <= 70) THEN n := c - 55 ELSIF (c >= 97) & (c <= 102) THEN n := c - 87 END
+RETURN n
+END Worth;
+
+PROCEDURE Bare(c: INTEGER): BOOLEAN;
+RETURN Digit(c) OR (c >= 65) & (c <= 90) OR (c >= 97) & (c <= 122) OR (c = 95) OR (c = 45)
+END Bare;
+
+(* What may stand in a comment and in every kind of text. *)
+PROCEDURE Printable(c: INTEGER): BOOLEAN;
+RETURN (c = 9) OR (c >= 32) & (c # 127)
+END Printable;
+
+PROCEDURE NewLine(): BOOLEAN;
+RETURN (C(0) = 10) OR (C(0) = 13) & (C(1) = 10)
+END NewLine;
+
+PROCEDURE Blanks;
+BEGIN WHILE Is(" ") OR Is("\t") DO INC(at) END
+END Blanks;
+
+PROCEDURE Comment;
+BEGIN IF Is("#") THEN WHILE Printable(C(0)) DO INC(at) END END
+END Comment;
+
+(* ws-comment-newline *)
+PROCEDURE Gap;
+VAR from: INTEGER;
+BEGIN
+  REPEAT
+    from := at; Blanks; Comment;
+    IF NewLine() THEN WHILE ~Is("\n") DO INC(at) END; INC(at) END
+  UNTIL at = from
+END Gap;
+
+(* ---- Texts ---- *)
+
+PROCEDURE Quoted(s: STRING): STRING;
+VAR out, digits: STRING; i, c: INTEGER; bare: BOOLEAN;
+BEGIN
+  bare := LEN(s) > 0; FOR i := 0 TO LEN(s) - 1 DO bare := bare & Bare(ORD(s[i])) END;
+  IF bare THEN out := s
+  ELSE
+    FOR i := 0 TO LEN(s) - 1 DO
+      c := ORD(s[i]);
+      IF Among(c, "\"\\") THEN out := out + "\\" + STR(s[i])
+      ELSIF (c < 32) OR (c >= 127) & (c < 160) OR Among(c, "\u{61c}\u{200e}\u{200f}\u{2028}\u{2029}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}") THEN
+        digits := Text.FromIntBase(c, 16); WHILE LEN(digits) < 4 DO digits := "0" + digits END; out := out + "\\u" + digits
+      ELSE out := out + STR(s[i]) END
+    END;
+    out := "\"" + out + "\""
+  END
+RETURN out
+END Quoted;
+
+PROCEDURE Escape(): STRING;
+VAR n, i, c: INTEGER; s: STRING;
+BEGIN
+  c := C(0); INC(at);
+  IF c = ORD("b") THEN s := "\u{8}" ELSIF c = ORD("t") THEN s := "\t" ELSIF c = ORD("n") THEN s := "\n" ELSIF c = ORD("f") THEN s := "\u{c}"
+  ELSIF c = ORD("r") THEN s := "\r" ELSIF c = ORD("\"") THEN s := "\"" ELSIF c = ORD("\\") THEN s := "\\" ELSIF c = ORD("e") THEN s := "\u{1b}"
+  ELSIF Among(c, "xuU") THEN
+    n := 0; FOR i := 1 TO LSL(2, ORD(c # ORD("x")) + ORD(c = ORD("U"))) DO IF Worth(C(0)) < 16 THEN n := 16 * n + Worth(C(0)); INC(at) ELSE Refuse END END;
+    IF ~ok OR (n > 10FFFFH) OR (n >= 0D800H) & (n < 0E000H) THEN Refuse ELSE s := STR(CHR(n)) END
+  ELSE Refuse END
+RETURN s
+END Escape;
+
+(* A text on one line, from its quote. *)
+PROCEDURE Line(): STRING;
+VAR quote: INTEGER; s: STRING;
+BEGIN
+  quote := C(0); INC(at);
+  WHILE ok & (C(0) # quote) DO
+    IF ~Printable(C(0)) THEN Refuse
+    ELSIF (quote = ORD("\"")) & Is("\\") THEN INC(at); s := s + Escape()
+    ELSE s := s + STR(CHR(C(0))); INC(at) END
+  END;
+  INC(at)
+RETURN s
+END Line;
+
+PROCEDURE Three(quote, from: INTEGER): BOOLEAN;
+RETURN (C(from) = quote) & (C(from + 1) = quote) & (C(from + 2) = quote)
+END Three;
+
+(* A text on several lines, from its three quotes. It ends at the last three
+   quotes that stand together. *)
+PROCEDURE Lines(): STRING;
+VAR quote, from: INTEGER; s: STRING; open: BOOLEAN;
+BEGIN
+  quote := C(0); INC(at, 3); open := TRUE;
+  IF NewLine() THEN INC(at, 1 + ORD(C(0) = 13)) END;
+  WHILE ok & open DO
+    IF Three(quote, 0) & ~Three(quote, 1) THEN INC(at, 3); open := FALSE
+    ELSIF Three(quote, 0) & Three(quote, 3) THEN INC(at, 3); open := FALSE        (* Six or more: no text has three. *)
+    ELSIF NewLine() THEN s := s + "\n"; INC(at, 1 + ORD(C(0) = 13))
+    ELSIF ~Printable(C(0)) THEN Refuse
+    ELSIF (quote = ORD("\"")) & Is("\\") THEN
+      INC(at); from := at; Blanks;
+      IF NewLine() THEN WHILE Is(" ") OR Is("\t") OR NewLine() DO INC(at, 1 + ORD(C(0) = 13)) END
+      ELSE at := from; s := s + Escape() END
+    ELSE s := s + STR(CHR(C(0))); INC(at) END
+  END
+RETURN s
+END Lines;
+
+(* ---- Words ---- *)
+
+(* The characters from at that are digits of the base with single _ between
+   them. 0 if that is not so. *)
+PROCEDURE Run(w: STRING; from, base: INTEGER): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  i := from;
+  WHILE (i < LEN(w)) & ((Worth(ORD(w[i])) < base) OR (w[i] = "_") & (i > from) & (w[i - 1] # "_")) DO INC(i) END;
+  IF (i > from) & (w[i - 1] = "_") THEN i := from END
+RETURN i - from
+END Run;
+
+PROCEDURE Without(w: STRING; from, end: INTEGER): STRING;
+VAR s: STRING;
+BEGIN WHILE from < end DO IF w[from] # "_" THEN s := s + STR(w[from]) END; INC(from) END
+RETURN s
+END Without;
+
+PROCEDURE Shown(bits: INTEGER): STRING;
+RETURN "f" + Text.LowerASCII(Text.FromUIntBase(SYSTEM.VAL(UINT64, bits), 16))
+END Shown;
+
+PROCEDURE Number(w: STRING): STRING;
+VAR i, k, n, m, from, power: INTEGER; minus: BOOLEAN; s, digits: STRING;
+BEGIN
+  i := ORD((w[0] = "+") OR (w[0] = "-")); minus := w[0] = "-"; from := i; s := "";
+  IF (w = "nan") OR (w = "+nan") OR (w = "-nan") THEN s := "nan"
+  ELSIF (w = "inf") OR (w = "+inf") OR (w = "-inf") THEN s := Shown(Numbers.Nearest("1", 999, minus))
+  ELSIF (i = 0) & (LEN(w) > 2) & (w[0] = "0") & Among(ORD(w[1]), "xob") THEN
+    n := 16; IF w[1] = "o" THEN n := 8 ELSIF w[1] = "b" THEN n := 2 END;
+    IF Run(w, 2, n) = LEN(w) - 2 THEN s := Numbers.Whole(Without(w, 2, LEN(w)), n, FALSE) END
+  ELSE
+    n := Run(w, i, 10); i := i + n;
+    IF (n = 0) OR (n > 1) & (w[from] = "0") THEN Refuse
+    ELSIF i = LEN(w) THEN s := Numbers.Whole(Without(w, from, i), 10, minus)
+    ELSE
+      digits := Without(w, from, i); power := 0; m := 1;
+      IF w[i] = "." THEN m := Run(w, i + 1, 10); from := LEN(digits); digits := digits + Without(w, i + 1, i + 1 + m); power := from - LEN(digits); i := i + 1 + m END;
+      IF (m > 0) & (i < LEN(w)) & ((w[i] = "e") OR (w[i] = "E")) THEN
+        INC(i); from := i; IF (i < LEN(w)) & ((w[i] = "+") OR (w[i] = "-")) THEN INC(i) END;
+        n := 0; m := Run(w, i, 10); FOR k := i TO i + m - 1 DO IF (w[k] # "_") & (n < 1000000000) THEN n := 10 * n + Worth(ORD(w[k])) END END; i := i + m;
+        IF (from < LEN(w)) & (w[from] = "-") THEN power := power - n ELSE power := power + n END
+      END;
+      IF (m > 0) & (i = LEN(w)) THEN s := Shown(Numbers.Nearest(digits, power, minus)) END
+    END
+  END;
+  IF (s = "") OR (s = "big") THEN Refuse END
+RETURN s
+END Number;
+
+PROCEDURE Pair(w: STRING; i: INTEGER): INTEGER;
+RETURN 10 * Worth(ORD(w[i])) + Worth(ORD(w[i + 1]))
+END Pair;
+
+(* w has the form of the pattern from there on: 0 is a digit. *)
+PROCEDURE Like(w: STRING; from: INTEGER; pattern: STRING): BOOLEAN;
+VAR i: INTEGER; like: BOOLEAN;
+BEGIN
+  like := from + LEN(pattern) <= LEN(w); i := 0;
+  WHILE like & (i < LEN(pattern)) DO like := (w[from + i] = pattern[i]) OR (pattern[i] = "0") & Digit(ORD(w[from + i])); INC(i) END
+RETURN like
+END Like;
+
+PROCEDURE Length(year, month: INTEGER): INTEGER;
+VAR days: INTEGER;
+BEGIN
+  CASE month OF
+    1, 3, 5, 7, 8, 10, 12, 0: days := 31
+  | 4, 6, 9, 11: days := 30
+  | 2: days := 28; IF (year MOD 400 = 0) OR (year MOD 4 = 0) & (year MOD 100 # 0) THEN days := 29 END
+  END
+RETURN days
+END Length;
+
+(* RFC 3339, with a T, a t or a blank between date and time. *)
+PROCEDURE Moment(w: STRING): STRING;
+VAR s, part, rest: STRING; i, year, month, day, minute, second, east: INTEGER; date, zone, bare: BOOLEAN;
+BEGIN
+  i := 0; date := Like(w, 0, "0000-00-00"); zone := FALSE; bare := FALSE; year := 0; month := 0; day := 0; east := 0;
+  IF date THEN
+    year := 100 * Pair(w, 0) + Pair(w, 2); month := Pair(w, 5); day := Pair(w, 8); ASSERT(Text.Substr(w, 0, 10, s)); i := 10;
+    IF (month < 1) OR (month > 12) THEN Refuse ELSIF (day < 1) OR (day > Length(year, month)) THEN Refuse
+    ELSIF i < LEN(w) THEN IF Among(ORD(w[i]), "Tt ") THEN INC(i) ELSE Refuse END; IF i = LEN(w) THEN Refuse END END
+  END;
+  IF ok & (i < LEN(w)) THEN
+    IF Like(w, i, "00:00") & ~Like(w, i, "00:00:") THEN
+      ASSERT(Text.Substr(w, 0, i + 5, part) & Text.Substr(w, i + 5, LEN(w) - i - 5, rest)); w := part + ":00" + rest      (* The seconds may be left out, *)
+    ELSIF ~Like(w, i, "00:00:00") THEN Refuse END;
+    IF ok & (i + 8 < LEN(w)) THEN bare := (w[i + 8] = ".") & (rest # "") END;                                              (* but not before a fraction. *)
+    IF ~ok OR bare THEN Refuse
+    ELSE
+      ASSERT(Text.Substr(w, i, 8, part)); s := s + "T" + part; minute := 60 * Pair(w, i) + Pair(w, i + 3); second := Pair(w, i + 6);
+      IF (Pair(w, i) > 23) OR (Pair(w, i + 3) > 59) OR (second > 60) THEN Refuse END;
+      INC(i, 8); part := "";
+      IF (i < LEN(w)) & (w[i] = ".") THEN
+        INC(i); IF (i = LEN(w)) OR ~Digit(ORD(w[i])) THEN Refuse END;
+        WHILE (i < LEN(w)) & Digit(ORD(w[i])) DO IF LEN(part) < 6 THEN part := part + STR(w[i]) END; INC(i) END
+      END;
+      WHILE LEN(part) < 6 DO part := part + "0" END; s := s + "." + part;
+      IF date & (i < LEN(w)) THEN
+        zone := TRUE;
+        IF (w[i] = "Z") OR (w[i] = "z") THEN INC(i)
+        ELSIF Like(w, i, "+00:00") OR Like(w, i, "-00:00") THEN
+          IF (Pair(w, i + 1) > 23) OR (Pair(w, i + 4) > 59) THEN Refuse END;
+          east := 60 * Pair(w, i + 1) + Pair(w, i + 4); IF w[i] = "-" THEN east := -east END; INC(i, 6)
+        END;
+        s := s + "+" + Text.FromInt(east)
+      END;
+      IF i # LEN(w) THEN Refuse END;
+      (* A leap second ends a month in UTC. *)
+      IF ok & (second = 60) & zone THEN
+        minute := minute - east;
+        IF minute < 0 THEN DEC(day); minute := minute + 1440 ELSIF minute >= 1440 THEN INC(day); minute := minute - 1440 END;
+        IF (minute # 1439) OR (day # 0) & (day # Length(year, month)) THEN Refuse END
+      END
+    END
+  END
+RETURN s
+END Moment;
+
+(* All up to what can end a value. *)
+PROCEDURE Word(): STRING;
+VAR s: STRING;
+BEGIN WHILE (C(0) > 32) & ~Among(C(0), ",]}#") DO s := s + STR(CHR(C(0))); INC(at) END
+RETURN s
+END Word;
+
+PROCEDURE Plain(): STRING;
+VAR w, s: STRING;
+BEGIN
+  w := Word();
+  IF LEN(w) = 0 THEN Refuse
+  ELSIF (w = "true") OR (w = "false") THEN s := w
+  ELSIF Like(w, 0, "0000-00-00") OR Like(w, 0, "00:") THEN
+    IF (LEN(w) = 10) & Is(" ") & Digit(C(1)) THEN INC(at); w := w + " " + Word() END;
+    s := Moment(w)
+  ELSE s := Number(w) END
+RETURN s
+END Plain;
+
+(* ---- The document ---- *)
+
+PROCEDURE New(parent, kind, how: INTEGER; key: STRING): INTEGER;
+BEGIN
+  ASSERT(count < Nodes); nodes[count].parent := parent; nodes[count].kind := kind; nodes[count].how := how;
+  nodes[count].key := key; nodes[count].shown := ""; INC(count)
+RETURN count - 1
+END New;
+
+(* The one with that key, or -1. *)
+PROCEDURE Child(parent: INTEGER; key: STRING): INTEGER;
+VAR i, found: INTEGER;
+BEGIN found := -1; FOR i := 1 TO count - 1 DO IF (nodes[i].parent = parent) & (nodes[i].key = key) THEN found := i END END
+RETURN found
+END Child;
+
+PROCEDURE Last(parent: INTEGER): INTEGER;
+VAR i, found: INTEGER;
+BEGIN FOR i := 1 TO count - 1 DO IF nodes[i].parent = parent THEN found := i END END
+RETURN found
+END Last;
+
+(* One name of a key. more tells whether a dot and another one follow. *)
+PROCEDURE Name(VAR more: BOOLEAN): STRING;
+VAR s: STRING;
+BEGIN
+  Blanks;
+  IF Is("\"") OR Is("'") THEN s := Line()
+  ELSIF Bare(C(0)) THEN WHILE Bare(C(0)) DO s := s + STR(CHR(C(0))); INC(at) END
+  ELSE Refuse END;
+  Blanks; more := Is("."); IF more THEN INC(at) END
+RETURN s
+END Name;
+
+(* The table that a.b stands for in a.b.c = 1, for a key in t. *)
+PROCEDURE Down(t: INTEGER; key: STRING): INTEGER;
+VAR c: INTEGER;
+BEGIN
+  c := Child(t, key);
+  IF c < 0 THEN c := New(t, Table, Dotted, key)
+  ELSIF (nodes[c].kind = Table) & ((nodes[c].how = Path) OR (nodes[c].how = Dotted)) THEN nodes[c].how := Dotted
+  ELSE Refuse END
+RETURN c
+END Down;
+
+PROCEDURE KeyAndValue(t: INTEGER);
+VAR key: STRING; more: BOOLEAN; n: INTEGER;
+
+  PROCEDURE Value(n: INTEGER);
+  VAR open: BOOLEAN;
+  BEGIN
+    nodes[n].how := Closed;
+    IF Three(C(0), 0) & (Is("\"") OR Is("'")) THEN nodes[n].shown := "s" + Quoted(Lines())
+    ELSIF Is("\"") OR Is("'") THEN nodes[n].shown := "s" + Quoted(Line())
+    ELSIF Is("[") THEN
+      nodes[n].kind := List; INC(at); Gap; open := ~Is("]");
+      WHILE ok & open DO
+        Value(New(n, Leaf, Closed, "")); Gap;
+        open := Is(","); IF open THEN INC(at); Gap; open := ~Is("]") END
+      END;
+      Want("]")
+    ELSIF Is("{") THEN
+      nodes[n].kind := Table; INC(at); Gap; open := ~Is("}");
+      WHILE ok & open DO KeyAndValue(n); Gap; open := Is(","); IF open THEN INC(at); Gap; open := ~Is("}") END END;
+      Want("}")
+    ELSE nodes[n].shown := Plain() END
+  END Value;
+
+BEGIN
+  key := Name(more);
+  WHILE ok & more DO t := Down(t, key); key := Name(more) END;
+  Want("="); Blanks;
+  IF ok THEN
+    IF Child(t, key) >= 0 THEN Refuse ELSE n := New(t, Leaf, Closed, key); Value(n) END
+  END
+END KeyAndValue;
+
+(* From the first [. Gives the table that the lines after it belong to. *)
+PROCEDURE Heading(): INTEGER;
+VAR many, more: BOOLEAN; t, c: INTEGER; key: STRING;
+BEGIN
+  INC(at); many := Is("["); IF many THEN INC(at) END;
+  t := 0; key := Name(more);
+  WHILE ok & more DO
+    c := Child(t, key);
+    IF c < 0 THEN c := New(t, Table, Path, key)
+    ELSIF (nodes[c].kind = List) & (nodes[c].how = Tables) THEN c := Last(c)
+    ELSIF (nodes[c].kind # Table) OR (nodes[c].how = Closed) THEN Refuse END;
+    t := c; key := Name(more)
+  END;
+  Want("]"); IF many THEN Want("]") END;
+  IF ok THEN
+    c := Child(t, key);
+    IF many THEN
+      IF c < 0 THEN c := New(t, List, Tables, key) ELSIF nodes[c].how # Tables THEN Refuse END;
+      t := New(c, Table, Header, "")
+    ELSIF c < 0 THEN t := New(t, Table, Header, key)
+    ELSIF (nodes[c].kind = Table) & (nodes[c].how = Path) THEN nodes[c].how := Header; t := c
+    ELSE Refuse END
+  END
+RETURN t
+END Heading;
+
+(* The characters of UTF-8, by the table in RFC 3629. *)
+PROCEDURE Decode(data: BYTES);
+VAR i, k, b, n, c: INTEGER;
+BEGIN
+  size := 0; i := 0; ok := TRUE; ASSERT(LEN(data) < Most);
+  WHILE ok & (i < LEN(data)) DO
+    b := data[i]; INC(i); n := 0; c := b;
+    IF b >= 0F0H THEN n := 3; c := b - 0F0H ELSIF b >= 0E0H THEN n := 2; c := b - 0E0H ELSIF b >= 0C0H THEN n := 1; c := b - 0C0H ELSIF b >= 80H THEN ok := FALSE END;
+    FOR k := 1 TO n DO
+      IF (i < LEN(data)) & (data[i] >= 80H) & (data[i] < 0C0H) THEN c := 64 * c + data[i] - 80H; INC(i) ELSE ok := FALSE END
+    END;
+    IF (n = 1) & (c < 80H) OR (n = 2) & (c < 800H) OR (n = 3) & (c < 10000H) OR (c > 10FFFFH) OR (c >= 0D800H) & (c < 0E000H) THEN ok := FALSE END;
+    text[size] := c; INC(size)
+  END;
+  at := 0; IF ~ok THEN Refuse END
+END Decode;
+
+PROCEDURE Say(n: INTEGER): STRING;
+VAR s: STRING; i: INTEGER;
+BEGIN
+  IF nodes[n].kind = Leaf THEN s := nodes[n].shown
+  ELSE
+    FOR i := n + 1 TO count - 1 DO
+      IF nodes[i].parent = n THEN
+        IF LEN(s) > 0 THEN s := s + "," END;
+        IF nodes[n].kind = Table THEN s := s + Quoted(nodes[i].key) + "=" END;
+        s := s + Say(i)
+      END
+    END;
+    IF nodes[n].kind = Table THEN s := "{" + s + "}" ELSE s := "[" + s + "]" END
+  END
+RETURN s
+END Say;
+
+(* Every key, kind and value of the document in order, or "refused":
+   {a=1,b=[s"x",f3ff0000000000000]}. A float is shown by its bits. *)
+PROCEDURE Answer*(data: BYTES): STRING;
+VAR table: INTEGER; s: STRING;
+BEGIN
+  Decode(data); count := 0; table := New(-1, Table, Header, "");
+  WHILE ok & (at < size) DO
+    Blanks;
+    IF Is("[") THEN table := Heading()
+    ELSIF (at < size) & ~Is("#") & ~NewLine() THEN KeyAndValue(table) END;
+    Blanks; Comment;
+    IF NewLine() THEN WHILE ~Is("\n") DO INC(at) END; INC(at) ELSIF at < size THEN Refuse END
+  END;
+  s := "refused"; IF ok THEN s := Say(0) END
+RETURN s
+END Answer;
+END Reference.

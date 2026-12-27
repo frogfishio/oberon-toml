@@ -73,8 +73,8 @@ export PATH="$HOME/.frogfish/gritpack/bin:$PATH"
 gritpack install oberon
 oberon new demo
 cd demo
-gritpack add @oberon/toml '=1.0.0'
-gritpack add @oberon/stdlib '=1.0.0'
+gritpack add @oberon/toml 1.0.1
+gritpack add @oberon/stdlib 1.0.0
 ```
 
 Then put the program above in `src/main.ob` and run it with `oberon run`. You need Oberon 1.2.0 or later.
@@ -329,7 +329,6 @@ programs used both machines too.
   keys that begin with each other.
 - The numbers of the kinds and statuses, and the calls that the document libraries share.
 - The size of what is written, for names and depths that grow, from files, a Builder and `Set`.
-- 65 faults that were planted in the library on purpose. The tests notice every one.
 
 It was not run against [toml-test](https://github.com/toml-lang/toml-test), the collection that many readers of TOML are checked
 with.

@@ -1,6 +1,6 @@
 [package]
 name = "@oberon/toml"
-version = "1.0.0"
+version = "1.0.1"
 dialect = "oberon/07z"
 encoding = "source/utf8"
 description = "Reads TOML 1.0 and 1.1 by path with the place of every value, changes it, builds it and writes it."
@@ -11,4 +11,4 @@ license-files = ["LICENSE"]
 files = ["src/**", "README.md", "LIMITS.md", "CHANGELOG.md", "LICENSE"]
 
 [dependencies]
-"@oberon/stdlib" = "=1.0.0"
+"@oberon/stdlib" = "^1.0.0"

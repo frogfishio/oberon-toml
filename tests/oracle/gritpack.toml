@@ -6,5 +6,5 @@ encoding = "source/utf8"
 files = ["src/**"]
 
 [dependencies]
-"@oberon/toml" = "=1.0.0"
-"@oberon/stdlib" = "=1.0.0"
+"@oberon/toml" = "^1.0.0"
+"@oberon/stdlib" = "^1.0.0"

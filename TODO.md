@@ -1,13 +1,8 @@
-# TOML · current scope
+# TOML · what is next
 
-The original [plan](evidence/archive/TODO.md) is preserved. The current subset
-supports bare and quoted keys, single-line strings, decimal integers, Booleans
-and comments, with explicit Arena ownership and a separate candidate for safe
-reload. It is not full TOML 1.0.
+The current subset reads bare and quoted keys, single-line strings, decimal
+integers, Booleans and comments. It is not the whole of TOML 1.0.
 
-- [x] Exercise fragmented input, duplicate-key positions, output refusal,
-  retained values, bounds, independent mutations and private-file loading.
-- [x] Verify the local capsule and installed consumer with a cold frozen restore.
-- [ ] Defer dotted keys, tables, arrays, multiline strings, floats and date/time
-  syntax until individually scoped and tested against versioned conformance
-  fixtures. Keep configuration defaults and environment policy outside TOML.
+- [ ] Dotted keys, tables, arrays, multiline strings, floats and dates, each
+  scoped on its own and tested against the TOML 1.0 conformance cases.
+- [ ] Keep configuration defaults and environment policy outside TOML.

@@ -1,0 +1,50 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+MODULE Main;
+(* Load a few settings, given in two pieces, and print them. *)
+IMPORT T := TOML, A := Arena, IO, C := IO.Console, Text, Bytes;
+
+VAR file: ARRAY 256 OF BYTE;   (* the settings, as a file would hold them *)
+    size: INTEGER;             (* how much of it is used *)
+
+(* Add one line to the file. *)
+PROCEDURE Line(text: STRING);
+VAR bytes: BYTES; i: INTEGER;
+BEGIN
+  bytes := Text.Encode(text);
+  FOR i := 0 TO LEN(bytes) - 1 DO file[size] := bytes[i]; INC(size) END;
+  file[size] := 10; INC(size)
+END Line;
+
+PROCEDURE main(): INTEGER;
+VAR reader: T.Reader; doc: T.Document; limits: T.Limits; report: T.Report;
+    pool: A.Handle; scratch, name: ARRAY 64 OF BYTE; part: Bytes.Range;
+    pos, port, used, at: INTEGER; debug: BOOLEAN; host: STRING;
+BEGIN
+  size := 0;
+  Line("# where the service listens");
+  Line("host = \"example.org\"");
+  Line("port = 8_443");
+  Line("debug = false   # true while testing");
+
+  T.Defaults(limits); limits.lineBytes := LEN(scratch);
+  ASSERT(A.Open(pool, 4096) = A.Ok);
+  ASSERT(T.Begin(reader, doc, pool, limits, report) = T.Ok);
+  pos := 0;
+  ASSERT(T.Feed(reader, doc, pool, file, pos, 40, scratch, report) = T.NeedInput);
+  ASSERT(T.Feed(reader, doc, pool, file, pos, size, scratch, report) = T.NeedInput);
+  ASSERT(T.Finish(reader, doc, pool, scratch, report) = T.End);
+
+  used := 0;
+  ASSERT(T.CopyString(doc, pool, "host", name, used) = T.Ok);
+  ASSERT(Bytes.Prefix(name, used, part) & (Text.DecodeField(name, part, host, at) = 0));
+  ASSERT(T.GetInt(doc, pool, "port", port) = T.Ok);
+  ASSERT(T.GetBool(doc, pool, "debug", debug) = T.Ok);
+  ASSERT(C.PrintLine(host + ":" + Text.FromInt(port)) = IO.Ok);
+  IF debug THEN ASSERT(C.PrintLine("debug on") = IO.Ok)
+  ELSE ASSERT(C.PrintLine("debug off") = IO.Ok)
+  END;
+  ASSERT(A.Release(pool) = A.Ok);
+  RETURN 0
+END main;
+END Main.

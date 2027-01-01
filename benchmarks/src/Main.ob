@@ -1,0 +1,66 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+MODULE Main;
+(* Load one document of as many thousand settings as the argument says, a
+   third each strings, integers and Booleans, fed in 4 KB pieces the way a
+   file arrives, then read every setting back by its key. The Arena has
+   512 bytes for each setting: what LIMITS.md and the README say a document
+   of such short keys and strings can take at most. *)
+IMPORT T := TOML, A := Arena, Process, Text;
+
+CONST Piece = 4096;
+VAR chunk: ARRAY Piece OF BYTE; scratch: ARRAY Piece OF BYTE;
+    line: ARRAY 64 OF BYTE;
+
+(* Append the bytes of text to line from n. *)
+PROCEDURE Put(VAR n: INTEGER; text: STRING);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO LEN(text) - 1 DO line[n] := ORD(text[i]); INC(n) END END Put;
+
+(* Write setting number i to line, and say how long it is. *)
+PROCEDURE Setting(i: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  n := 0;
+  IF i MOD 3 = 0 THEN Put(n, "name" + Text.FromInt(i) + " = "); line[n] := 34; INC(n);
+    Put(n, "service " + Text.FromInt(i)); line[n] := 34; INC(n)
+  ELSIF i MOD 3 = 1 THEN Put(n, "port" + Text.FromInt(i) + " = " + Text.FromInt(i * 7))
+  ELSE Put(n, "enabled" + Text.FromInt(i) + " = true   # on")
+  END;
+  line[n] := 10; INC(n)
+  RETURN n
+END Setting;
+
+(* Feed the first used bytes of chunk. *)
+PROCEDURE Flush(VAR r: T.Reader; VAR d: T.Document; VAR pool: A.Handle; used: INTEGER; VAR report: T.Report);
+VAR pos: INTEGER;
+BEGIN pos := 0; ASSERT((T.Feed(r, d, pool, chunk, pos, used, scratch, report) = T.NeedInput) & (pos = used)) END Flush;
+
+PROCEDURE main(): INTEGER;
+VAR arg: STRING; count, at, i, k, n, used, value: INTEGER; flag: BOOLEAN;
+    r: T.Reader; d: T.Document; pool: A.Handle; limits: T.Limits; report: T.Report;
+    out: ARRAY 64 OF BYTE;
+BEGIN
+  ASSERT(Process.Argument(0, arg) = Process.Ok); ASSERT(Text.ParseInt(arg, count, at) = 0);
+  count := count * 1000;
+  T.Defaults(limits); limits.inputBytes := count * LEN(line); limits.lineBytes := LEN(scratch);
+  ASSERT(A.Open(pool, count * 512) = A.Ok);
+  ASSERT(T.Begin(r, d, pool, limits, report) = T.Ok);
+  used := 0;
+  FOR i := 0 TO count - 1 DO
+    n := Setting(i);
+    IF used + n > Piece THEN Flush(r, d, pool, used, report); used := 0 END;
+    FOR k := 0 TO n - 1 DO chunk[used] := line[k]; INC(used) END
+  END;
+  Flush(r, d, pool, used, report);
+  ASSERT(T.Finish(r, d, pool, scratch, report) = T.End);
+  FOR i := 0 TO count - 1 DO
+    IF i MOD 3 = 0 THEN used := 0; ASSERT(T.CopyString(d, pool, "name" + Text.FromInt(i), out, used) = T.Ok)
+    ELSIF i MOD 3 = 1 THEN ASSERT((T.GetInt(d, pool, "port" + Text.FromInt(i), value) = T.Ok) & (value = i * 7))
+    ELSE ASSERT((T.GetBool(d, pool, "enabled" + Text.FromInt(i), flag) = T.Ok) & flag)
+    END
+  END;
+  ASSERT(A.Release(pool) = A.Ok);
+  RETURN 0
+END main;
+END Main.

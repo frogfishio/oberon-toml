@@ -1,3 +1,7 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+(** Load settings written in a subset of TOML 1.0, in pieces or from a file,
+   into an Arena of yours, and read them back by key. *)
 MODULE TOML;
 IMPORT Arena, Bytes, Lines := IO.Lines, UTF8 := Text.UTF8, Files := IO.Files, IO;
 
@@ -6,35 +10,58 @@ CONST
   ShortBuffer* = 5; Syntax* = 6; Unsupported* = 7; TooLarge* = 8;
   Duplicate* = 9; Missing* = 10; WrongType* = 11; NoSpace* = 12;
   Expired* = 13; StorageFull* = 14; IOFailed* = 15; BadUTF8* = 16;
-  MaxLine* = 4096; MaxEntries* = 128; MaxKey* = 256; MaxValue* = 2048;
+  (* The largest integer TOML 1.0 allows; the smallest is one less than its
+     negation. *)
+  Largest = 9223372036854775807;
   IntegerKind = 1; BooleanKind = 2; StringKind = 3;
+  (* An integer kept in the Arena takes the bytes of an INTEGER, low byte
+     first. LIMITS.md#integer-bytes *)
+  IntBytes = 8; Radix = 256;
+  (* The fields of an entry, in the order they are kept, and of a slot of the
+     index: the entry's number plus one, or zero when free, and its key's hash.
+     LIMITS.md#integer-bytes *)
+  Fields = 9; EntryBytes = Fields * IntBytes; SlotBytes = 2 * IntBytes;
+  (* A hash stays below this, so that h*31 plus a byte stays an INTEGER. *)
+  Span = Largest DIV 32;
 
 TYPE
+  (** What a load accepts. Each is a number of bytes, except entries. *)
   Limits* = RECORD inputBytes*, lineBytes*, entries*, keyBytes*, valueBytes*: INTEGER END;
+  (** Where a load stopped, and where the first of a repeated key was. *)
   Report* = RECORD line*, column*, offset*, previousLine*, previousColumn*, previousOffset*, cleanup*: INTEGER END;
-  Entry = RECORD
-    key, text: Arena.Block; keyLen, textLen, line, column, offset, kind, integer: INTEGER; boolean: BOOLEAN
+  (* One setting. Its key and text are in the document's text store. *)
+  Entry = RECORD keyAt, keyLen, textAt, textLen, line, column, offset, kind, value: INTEGER END;
+  (* A run of bytes in the Arena that doubles when it is full. *)
+  Store = RECORD block: Arena.Block; size, used: INTEGER END;
+  (** The settings of one load. Its entries, their index and their text are
+     kept in the Arena it was loaded into. The index has slots slots. *)
+  Document* = RECORD
+    entries, text: Store; index: Arena.Block; slots, count: INTEGER;
+    live, complete: BOOLEAN; owner: Arena.Block
   END;
-  Document* = RECORD entries: ARRAY MaxEntries OF Entry; count: INTEGER; live, complete: BOOLEAN; owner: Arena.Block END;
+  (** A load in progress. *)
   Reader* = RECORD
     scanner: Lines.Scanner; limits: Limits; owner: Arena.Block; offset, lineStart, nextLine: INTEGER; active, done: BOOLEAN
   END;
-  KeyBuffer = ARRAY MaxKey OF BYTE;
-  ValueBuffer = ARRAY MaxValue OF BYTE;
+  (* The UTF-8 bytes of one character of a key. LIMITS.md#utf-8 *)
+  Scalar = ARRAY 4 OF BYTE;
 
+(** Accept up to 1 MiB of input, and nothing tighter: lines, keys and values
+   as long as the input, and as many entries as it holds. *)
 PROCEDURE Defaults*(VAR limits: Limits);
-BEGIN limits.inputBytes := 1048576; limits.lineBytes := MaxLine; limits.entries := MaxEntries;
-  limits.keyBytes := MaxKey; limits.valueBytes := MaxValue END Defaults;
+BEGIN limits.inputBytes := 1048576; limits.lineBytes := limits.inputBytes; limits.entries := limits.inputBytes;
+  limits.keyBytes := limits.inputBytes; limits.valueBytes := limits.inputBytes END Defaults;
 
+(* Whether a load can keep to these limits. *)
 PROCEDURE ValidLimits(l: Limits): BOOLEAN;
-RETURN (l.inputBytes >= 0) & (l.lineBytes > 0) & (l.lineBytes <= MaxLine) &
-       (l.entries >= 0) & (l.entries <= MaxEntries) & (l.keyBytes > 0) & (l.keyBytes <= MaxKey) &
-       (l.valueBytes >= 0) & (l.valueBytes <= MaxValue)
+RETURN (l.inputBytes >= 0) & (l.lineBytes > 0) & (l.entries >= 0) & (l.keyBytes > 0) & (l.valueBytes >= 0)
 END ValidLimits;
 
+(** Start loading into doc, which must be fresh, and pool, which must be
+   empty and is the document's alone until it is reset. *)
 PROCEDURE Begin*(VAR reader: Reader; VAR doc: Document; VAR pool: Arena.Handle;
                  limits: Limits; VAR report: Report): INTEGER;
-VAR fresh: Reader; blank: Report; token: Arena.Block; empty: ARRAY 1 OF BYTE; status: INTEGER;
+VAR fresh: Reader; blank: Report; none: Document; token: Arena.Block; empty: ARRAY 1 OF BYTE; status: INTEGER;
 BEGIN
   IF ~ValidLimits(limits) THEN status := InvalidRange
   ELSIF doc.live OR (Arena.Used(pool) # 0) THEN status := InvalidState
@@ -42,11 +69,12 @@ BEGIN
     status := Arena.Keep(pool, empty, 0, 1, token);
     IF status = Arena.Ok THEN
       reader := fresh; Lines.Reset(reader.scanner); reader.limits := limits; reader.owner := token; reader.nextLine := 1; reader.active := TRUE;
-      doc.owner := token; doc.count := 0; doc.live := TRUE; report := blank; status := Ok
+      doc := none; doc.owner := token; doc.live := TRUE; report := blank; status := Ok
     ELSE status := StorageFull END
   END
 RETURN status END Begin;
 
+(* The value of a hexadecimal digit, or -1. *)
 PROCEDURE Hex(b: BYTE): INTEGER;
 VAR n: INTEGER;
 BEGIN
@@ -54,36 +82,42 @@ BEGIN
   ELSIF (b >= 65) & (b <= 70) THEN n := b-55
   ELSIF (b >= 97) & (b <= 102) THEN n := b-87 ELSE n := -1 END
 RETURN n END Hex;
+
+(* Whether b is a space or a tab. *)
 PROCEDURE Space(b: BYTE): BOOLEAN; RETURN (b = 32) OR (b = 9) END Space;
+
+(* Whether b may stand in a bare key. *)
 PROCEDURE Bare(b: BYTE): BOOLEAN;
 RETURN ((b >= 65) & (b <= 90)) OR ((b >= 97) & (b <= 122)) OR
        ((b >= 48) & (b <= 57)) OR (b = 95) OR (b = 45)
 END Bare;
 
-(* Decode one single-line TOML quoted string into caller-owned bounded storage. *)
-PROCEDURE String(data: ARRAY OF BYTE; VAR i: INTEGER; end, cap: INTEGER;
-                 VAR out: ARRAY OF BYTE; VAR used, error: INTEGER): INTEGER;
-VAR quote, b, scalar, digits, k, n, status, at: INTEGER; part: Bytes.Range; closed: BOOLEAN;
+(* Decode the single-line string whose quote is at text[i], up to end, into
+   text from at, where the quote was. Every escape is longer than what it
+   stands for, so each byte is written before it could be read. *)
+PROCEDURE String(VAR text: ARRAY OF BYTE; VAR i: INTEGER; end, cap, at: INTEGER;
+                 VAR used, error: INTEGER): INTEGER;
+VAR quote, b, scalar, digits, k, n, status, pos: INTEGER; part: Bytes.Range; closed: BOOLEAN;
 BEGIN
-  quote := data[i]; INC(i); used := 0; status := Ok; closed := FALSE;
+  quote := text[i]; INC(i); used := 0; status := Ok; closed := FALSE;
   WHILE (i < end) & (status = Ok) & ~closed DO
-    b := data[i]; INC(i);
+    b := text[i]; INC(i);
     IF b = quote THEN closed := TRUE
     ELSIF (b < 32) & (b # 9) THEN status := Syntax; error := i-1
     ELSIF (quote = 34) & (b = 92) THEN
       IF i = end THEN status := Syntax; error := i
       ELSE
-        b := data[i]; INC(i);
+        b := text[i]; INC(i);
         IF b = 34 THEN scalar := 34 ELSIF b = 92 THEN scalar := 92
         ELSIF b = 98 THEN scalar := 8 ELSIF b = 116 THEN scalar := 9
         ELSIF b = 110 THEN scalar := 10 ELSIF b = 102 THEN scalar := 12
         ELSIF b = 114 THEN scalar := 13
         ELSIF (b = 117) OR (b = 85) THEN
-          digits := 4; IF b = 85 THEN digits := 8 END; scalar := 0; k := 0;
+          digits := 4; IF b = 85 THEN digits := 8 END; scalar := 0; k := 0;   (* LIMITS.md#unicode-escapes *)
           WHILE (k < digits) & (status = Ok) DO
             IF i = end THEN status := Syntax; error := i
             ELSE
-              n := Hex(data[i]);
+              n := Hex(text[i]);
               IF n < 0 THEN status := Syntax; error := i
               ELSE scalar := scalar*16+n; INC(i); INC(k) END
             END
@@ -93,27 +127,30 @@ BEGIN
           n := UTF8.Width(scalar);
           IF n < 0 THEN status := BadUTF8; error := i-1
           ELSIF n > cap-used THEN status := TooLarge; error := i-1
-          ELSE at := used; k := UTF8.Encode(out, at, scalar); ASSERT(k = UTF8.Ok); used := at END
+          ELSE pos := at+used; k := UTF8.Encode(text, pos, scalar); ASSERT(k = UTF8.Ok); used := pos-at END
         END
       END
     ELSE
-      IF used = cap THEN status := TooLarge; error := i-1 ELSE out[used] := b; INC(used) END
+      IF used = cap THEN status := TooLarge; error := i-1 ELSE text[at+used] := b; INC(used) END
     END
   END;
   IF (status = Ok) & ~closed THEN status := Syntax; error := end END;
   IF status = Ok THEN
-    part.start := 0; part.count := used; n := UTF8.Validate(out, part, at);
+    part.start := at; part.count := used; n := UTF8.Validate(text, part, pos);
     IF n # UTF8.Ok THEN status := BadUTF8; error := i-1 END
   END
 RETURN status END String;
 
+(* Read the decimal integer in data[start..end) into value. *)
 PROCEDURE Int(data: ARRAY OF BYTE; start, end: INTEGER; VAR value, error: INTEGER): INTEGER;
-VAR i, digit, number, last, status: INTEGER; negative, priorDigit: BOOLEAN;
+VAR i, digit, number, edge, last, status: INTEGER; negative, priorDigit: BOOLEAN;
 BEGIN
   i := start; number := 0; negative := FALSE; priorDigit := FALSE; status := Ok;
   IF i < end THEN
     IF (data[i] = 45) OR (data[i] = 43) THEN negative := data[i] = 45; INC(i) END
   END;
+  (* The number is built below zero, where there is room for the smallest. *)
+  edge := -(Largest DIV 10); last := Largest MOD 10; IF negative THEN INC(last) END;
   IF i = end THEN status := Syntax; error := i
   ELSIF (data[i] = 48) & (i+1 < end) & (((data[i+1] >= 48) & (data[i+1] <= 57)) OR (data[i+1] = 95)) THEN status := Syntax; error := i+1
   END;
@@ -124,16 +161,15 @@ BEGIN
     ELSE
       digit := data[i]-48;
       IF (digit < 0) OR (digit > 9) THEN status := Unsupported; error := i
-      ELSE
-        last := 7; IF negative THEN last := 8 END;
-        IF (number < -922337203685477580) OR ((number = -922337203685477580) & (digit > last)) THEN status := TooLarge; error := i
-        ELSE number := number*10-digit; priorDigit := TRUE; INC(i) END
+      ELSIF (number < edge) OR ((number = edge) & (digit > last)) THEN status := TooLarge; error := i
+      ELSE number := number*10-digit; priorDigit := TRUE; INC(i)
       END
     END
   END;
   IF status = Ok THEN IF ~negative THEN number := -number END; value := number END
 RETURN status END Int;
 
+(* Whether data[start..end) holds the bytes of text. *)
 PROCEDURE Equal(data: ARRAY OF BYTE; start, end: INTEGER; text: STRING): BOOLEAN;
 VAR i: INTEGER; same: BOOLEAN;
 BEGIN
@@ -141,26 +177,202 @@ BEGIN
   WHILE same & (i < LEN(text)) DO same := data[start+i] = ORD(text[i]); INC(i) END
 RETURN same END Equal;
 
+(* Put value into buf from at, low byte first. *)
+PROCEDURE PutInt(VAR buf: ARRAY OF BYTE; at, value: INTEGER);
+VAR k: INTEGER;
+BEGIN FOR k := 0 TO IntBytes-1 DO buf[at+k] := value MOD Radix; value := value DIV Radix END END PutInt;
+
+(* The integer PutInt put into buf from at. *)
+PROCEDURE GetIntAt(buf: ARRAY OF BYTE; at: INTEGER): INTEGER;
+VAR k, value: INTEGER;
+BEGIN
+  value := buf[at+IntBytes-1]; IF value >= Radix DIV 2 THEN DEC(value, Radix) END;
+  FOR k := IntBytes-2 TO 0 BY -1 DO value := value*Radix + buf[at+k] END
+RETURN value END GetIntAt;
+
+(* Make room for need more bytes in s, doubling it, or growing it by no more
+   than need when the Arena cannot hold double. *)
+PROCEDURE Reserve(VAR pool: Arena.Handle; VAR s: Store; need: INTEGER): INTEGER;
+VAR size, status: INTEGER; grown: Arena.Block;
+BEGIN
+  status := Ok;
+  IF need > s.size-s.used THEN
+    size := s.size*2; IF size < s.used+need THEN size := s.used+need END;
+    IF Arena.Alloc(pool, size, grown) # Arena.Ok THEN
+      size := s.used+need;
+      IF Arena.Alloc(pool, size, grown) # Arena.Ok THEN status := StorageFull END
+    END;
+    IF (status = Ok) & (s.used > 0) THEN
+      IF Arena.Copy(pool, s.block, 0, s.used, grown, 0) # Arena.Ok THEN status := Expired END
+    END;
+    IF status = Ok THEN s.block := grown; s.size := size END
+  END
+RETURN status END Reserve;
+
+(* Read entry number n of d. *)
+PROCEDURE ReadEntry(d: Document; pool: Arena.Handle; n: INTEGER; VAR e: Entry): INTEGER;
+VAR buf: ARRAY EntryBytes OF BYTE; status: INTEGER;
+BEGIN
+  IF Arena.CopyOut(pool, d.entries.block, n*EntryBytes, EntryBytes, buf, 0) # Arena.Ok THEN status := Expired
+  ELSE
+    e.keyAt := GetIntAt(buf, 0); e.keyLen := GetIntAt(buf, IntBytes);
+    e.textAt := GetIntAt(buf, 2*IntBytes); e.textLen := GetIntAt(buf, 3*IntBytes);
+    e.line := GetIntAt(buf, 4*IntBytes); e.column := GetIntAt(buf, 5*IntBytes);
+    e.offset := GetIntAt(buf, 6*IntBytes); e.kind := GetIntAt(buf, 7*IntBytes);
+    e.value := GetIntAt(buf, 8*IntBytes); status := Ok
+  END
+RETURN status END ReadEntry;
+
+(* Add e as the next entry of d. *)
+PROCEDURE AddEntry(VAR pool: Arena.Handle; VAR d: Document; e: Entry): INTEGER;
+VAR buf: ARRAY EntryBytes OF BYTE; status: INTEGER;
+BEGIN
+  status := Reserve(pool, d.entries, EntryBytes);
+  IF status = Ok THEN
+    PutInt(buf, 0, e.keyAt); PutInt(buf, IntBytes, e.keyLen);
+    PutInt(buf, 2*IntBytes, e.textAt); PutInt(buf, 3*IntBytes, e.textLen);
+    PutInt(buf, 4*IntBytes, e.line); PutInt(buf, 5*IntBytes, e.column);
+    PutInt(buf, 6*IntBytes, e.offset); PutInt(buf, 7*IntBytes, e.kind);
+    PutInt(buf, 8*IntBytes, e.value);
+    IF Arena.Write(pool, d.entries.block, d.entries.used, buf, 0, EntryBytes) # Arena.Ok THEN status := Expired
+    ELSE INC(d.entries.used, EntryBytes); INC(d.count) END
+  END
+RETURN status END AddEntry;
+
+(* Whether d's text from at holds bytes[0..count). *)
+PROCEDURE Holds(d: Document; pool: Arena.Handle; at: INTEGER; bytes: Scalar; count: INTEGER): BOOLEAN;
+VAR got: Scalar; k: INTEGER; same: BOOLEAN;
+BEGIN
+  same := Arena.CopyOut(pool, d.text.block, at, count, got, 0) = Arena.Ok; k := 0;
+  WHILE same & (k < count) DO same := got[k] = bytes[k]; INC(k) END
+RETURN same END Holds;
+
+(* The hash of a key that has so far hashed to h, after byte b. *)
+PROCEDURE Mix(h, b: INTEGER): INTEGER; RETURN (h*31 + b) MOD Span END Mix;
+
+(* Read slot number slot of index: the number of the entry it holds, or -1
+   when it is free, and the hash of its key. *)
+PROCEDURE Slot(pool: Arena.Handle; index: Arena.Block; slot: INTEGER; VAR n, hash: INTEGER): INTEGER;
+VAR buf: ARRAY SlotBytes OF BYTE; status: INTEGER;
+BEGIN
+  IF Arena.CopyOut(pool, index, slot*SlotBytes, SlotBytes, buf, 0) # Arena.Ok THEN status := Expired
+  ELSE n := GetIntAt(buf, 0) - 1; hash := GetIntAt(buf, IntBytes); status := Ok END
+RETURN status END Slot;
+
+(* Put entry number n, whose key hashes to hash, in the first free slot from
+   where the hash points in an index of slots slots. *)
+PROCEDURE Place(VAR pool: Arena.Handle; index: Arena.Block; slots, hash, n: INTEGER): INTEGER;
+VAR buf: ARRAY SlotBytes OF BYTE; s, taken, other, status: INTEGER;
+BEGIN
+  s := hash MOD slots; status := Slot(pool, index, s, taken, other);
+  WHILE (status = Ok) & (taken >= 0) DO
+    s := (s+1) MOD slots; status := Slot(pool, index, s, taken, other)
+  END;
+  IF status = Ok THEN
+    PutInt(buf, 0, n+1); PutInt(buf, IntBytes, hash);
+    IF Arena.Write(pool, index, s*SlotBytes, buf, 0, SlotBytes) # Arena.Ok THEN status := Expired END
+  END
+RETURN status END Place;
+
+(* Make the index of d hold wanted entries with at least half its slots free,
+   doubling it and moving every entry to the new one when it does not. *)
+PROCEDURE Grow(VAR pool: Arena.Handle; VAR d: Document; wanted: INTEGER): INTEGER;
+VAR slots, s, n, hash, status: INTEGER; index: Arena.Block;
+BEGIN
+  status := Ok;
+  IF d.slots < 2*wanted THEN
+    slots := d.slots; IF slots = 0 THEN slots := 1 END;
+    WHILE slots < 2*wanted DO slots := slots*2 END;   (* LIMITS.md#index *)
+    IF Arena.Alloc(pool, slots*SlotBytes, index) # Arena.Ok THEN status := StorageFull END;
+    s := 0;
+    WHILE (status = Ok) & (s < d.slots) DO
+      status := Slot(pool, d.index, s, n, hash);
+      IF (status = Ok) & (n >= 0) THEN status := Place(pool, index, slots, hash, n) END;
+      INC(s)
+    END;
+    IF status = Ok THEN d.index := index; d.slots := slots END
+  END
+RETURN status END Grow;
+
+(* The hash of data[at..at+count). *)
+PROCEDURE HashOf(data: ARRAY OF BYTE; at, count: INTEGER): INTEGER;
+VAR h, k: INTEGER;
+BEGIN h := 0; FOR k := 0 TO count-1 DO h := Mix(h, data[at+k]) END
+RETURN h END HashOf;
+
+(* Whether d's text from at holds data[from..from+count), compared a few
+   bytes at a time. *)
+PROCEDURE Same(d: Document; pool: Arena.Handle; at: INTEGER; data: ARRAY OF BYTE; from, count: INTEGER): BOOLEAN;
+VAR part: Scalar; k, m: INTEGER; same: BOOLEAN;
+BEGIN
+  same := TRUE;
+  WHILE same & (count > 0) DO
+    m := count; IF m > LEN(part) THEN m := LEN(part) END;
+    FOR k := 0 TO m-1 DO part[k] := data[from+k] END;
+    same := Holds(d, pool, at, part, m);
+    INC(at, m); INC(from, m); DEC(count, m)
+  END
+RETURN same END Same;
+
+(* Find the entry of d whose key is data[at..at+count), or set found to -1. *)
+PROCEDURE Seek(d: Document; pool: Arena.Handle; data: ARRAY OF BYTE; at, count: INTEGER;
+               VAR found: INTEGER; VAR e: Entry): INTEGER;
+VAR hash, s, n, other, status: INTEGER; ended: BOOLEAN;
+BEGIN
+  found := -1; status := Ok;
+  IF d.slots > 0 THEN
+    hash := HashOf(data, at, count); s := hash MOD d.slots; ended := FALSE;
+    WHILE (status = Ok) & ~ended & (found < 0) DO
+      status := Slot(pool, d.index, s, n, other);
+      IF status # Ok THEN
+      ELSIF n < 0 THEN ended := TRUE
+      ELSIF other = hash THEN
+        status := ReadEntry(d, pool, n, e);
+        IF (status = Ok) & (e.keyLen = count) & Same(d, pool, e.keyAt, data, at, count) THEN found := n END
+      END;
+      s := (s+1) MOD d.slots
+    END
+  END
+RETURN status END Seek;
+
+(* Append data[at..at+count) to the text of d, and say where it starts. *)
+PROCEDURE Keep(VAR pool: Arena.Handle; VAR d: Document; data: ARRAY OF BYTE; at, count: INTEGER; VAR start: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  start := d.text.used; status := Ok;
+  IF count > 0 THEN
+    status := Reserve(pool, d.text, count);
+    IF status = Ok THEN
+      IF Arena.Write(pool, d.text.block, start, data, at, count) # Arena.Ok THEN status := Expired
+      ELSE INC(d.text.used, count) END
+    END
+  END
+RETURN status END Keep;
+
+(* Whether r and d are a load in progress in pool. *)
 PROCEDURE Owns(r: Reader; d: Document; pool: Arena.Handle): BOOLEAN;
 RETURN r.active & d.live & (Arena.Length(pool, r.owner) = 1) & (Arena.Length(pool, d.owner) = 1)
 END Owns;
 
+(* End a failed load: empty pool, forget d and stop r. *)
 PROCEDURE Abort(VAR r: Reader; VAR d: Document; VAR pool: Arena.Handle; VAR report: Report; status: INTEGER): INTEGER;
 VAR empty: Document;
 BEGIN
   report.cleanup := Arena.Reset(pool); d := empty; r.active := FALSE
 RETURN status END Abort;
 
+(* Add the setting on one whole line, data[0..length), to d. Quoted keys and
+   strings are decoded where they stand in data. *)
 PROCEDURE ParseLine(VAR r: Reader; VAR d: Document; VAR pool: Arena.Handle;
-                    data: ARRAY OF BYTE; length, line: INTEGER; VAR report: Report): INTEGER;
-VAR key: KeyBuffer; value: ValueBuffer; old: KeyBuffer; item: Entry;
-    i, begin, keyStart, keyLen, valueLen, error, status, j, oldStatus: INTEGER;
-    same: BOOLEAN; part: Bytes.Range;
+                    VAR data: ARRAY OF BYTE; length, line: INTEGER; VAR report: Report): INTEGER;
+VAR item, prior: Entry;
+    i, begin, keyStart, keyLen, valueAt, valueLen, error, status, found, rc: INTEGER;
+    part: Bytes.Range;
 BEGIN
-  i := 0; error := 0; status := Ok; keyLen := 0; valueLen := 0;
+  i := 0; error := 0; status := Ok; keyLen := 0; valueAt := 0; valueLen := 0;
   part.start := 0; part.count := length;
-  oldStatus := UTF8.Validate(data, part, error);
-  IF oldStatus # UTF8.Ok THEN
+  rc := UTF8.Validate(data, part, error);
+  IF rc # UTF8.Ok THEN
     report.line := line; report.column := error+1; report.offset := r.lineStart+error; status := BadUTF8
   ELSE
     WHILE (i < length) & (status = Ok) DO
@@ -176,11 +388,11 @@ BEGIN
   IF (status = Ok) & (i < length) & (data[i] # 35) THEN
     IF (data[i] = 91) OR (data[i] = 123) THEN status := Unsupported; error := i
     ELSIF (data[i] = 34) OR (data[i] = 39) THEN
-      status := String(data, i, length, r.limits.keyBytes, key, keyLen, error)
+      status := String(data, i, length, r.limits.keyBytes, keyStart, keyLen, error)
     ELSIF Bare(data[i]) THEN
       WHILE (i < length) & Bare(data[i]) & (status = Ok) DO
         IF keyLen = r.limits.keyBytes THEN status := TooLarge; error := i
-        ELSE key[keyLen] := data[i]; INC(keyLen); INC(i) END
+        ELSE INC(keyLen); INC(i) END
       END
     ELSE status := Syntax; error := i END;
     WHILE (i < length) & Space(data[i]) DO INC(i) END;
@@ -193,50 +405,45 @@ BEGIN
     IF status = Ok THEN
       IF i = length THEN status := Syntax; error := i
       ELSIF (data[i] = 34) OR (data[i] = 39) THEN
-        item.kind := StringKind; status := String(data, i, length, r.limits.valueBytes, value, valueLen, error)
+        item.kind := StringKind; valueAt := i; status := String(data, i, length, r.limits.valueBytes, valueAt, valueLen, error)
       ELSE
         begin := i;
         WHILE (i < length) & ~Space(data[i]) & (data[i] # 35) DO INC(i) END;
-        IF Equal(data, begin, i, "true") THEN item.kind := BooleanKind; item.boolean := TRUE
-        ELSIF Equal(data, begin, i, "false") THEN item.kind := BooleanKind; item.boolean := FALSE
+        IF Equal(data, begin, i, "true") THEN item.kind := BooleanKind; item.value := 1
+        ELSIF Equal(data, begin, i, "false") THEN item.kind := BooleanKind; item.value := 0
         ELSIF (data[begin] = 45) OR (data[begin] = 43) OR ((data[begin] >= 48) & (data[begin] <= 57)) THEN
-          item.kind := IntegerKind; status := Int(data, begin, i, item.integer, error)
+          item.kind := IntegerKind; status := Int(data, begin, i, item.value, error)
         ELSE status := Unsupported; error := begin END
       END
     END;
     WHILE (i < length) & Space(data[i]) DO INC(i) END;
     IF (status = Ok) & (i < length) & (data[i] # 35) THEN status := Unsupported; error := i END;
-    j := 0;
-    WHILE (j < d.count) & (status = Ok) DO
-      IF d.entries[j].keyLen = keyLen THEN
-        oldStatus := Arena.CopyOut(pool, d.entries[j].key, 0, keyLen, old, 0);
-        IF oldStatus # Arena.Ok THEN status := Expired; error := 0
-        ELSE
-          same := TRUE; begin := 0;
-          WHILE same & (begin < keyLen) DO same := key[begin] = old[begin]; INC(begin) END;
-          IF same THEN status := Duplicate; error := keyStart; report.previousLine := d.entries[j].line;
-            report.previousColumn := d.entries[j].column; report.previousOffset := d.entries[j].offset END
-        END
-      END;
-      INC(j)
+    IF status = Ok THEN
+      rc := Seek(d, pool, data, keyStart, keyLen, found, prior);
+      IF rc # Ok THEN status := rc; error := 0
+      ELSIF found >= 0 THEN status := Duplicate; error := keyStart; report.previousLine := prior.line;
+        report.previousColumn := prior.column; report.previousOffset := prior.offset
+      END
     END;
     IF (status = Ok) & (d.count = r.limits.entries) THEN status := TooLarge; error := 0 END;
     IF status = Ok THEN
-      oldStatus := Arena.Keep(pool, key, 0, keyLen, item.key);
-      IF oldStatus # Arena.Ok THEN status := StorageFull; error := 0
-      ELSIF item.kind = StringKind THEN
-        oldStatus := Arena.Keep(pool, value, 0, valueLen, item.text);
-        IF oldStatus # Arena.Ok THEN status := StorageFull; error := 0 END
-      END;
+      item.keyLen := keyLen; item.textLen := valueLen; item.line := line; item.column := keyStart+1; item.offset := r.lineStart+keyStart;
+      status := Grow(pool, d, d.count+1);
+      IF status = Ok THEN status := Keep(pool, d, data, keyStart, keyLen, item.keyAt) END;
+      IF status = Ok THEN status := Keep(pool, d, data, valueAt, valueLen, item.textAt) END;
+      IF status = Ok THEN status := AddEntry(pool, d, item) END;
       IF status = Ok THEN
-        item.keyLen := keyLen; item.textLen := valueLen; item.line := line; item.column := keyStart+1; item.offset := r.lineStart+keyStart;
-        d.entries[d.count] := item; INC(d.count)
-      END
+        status := Place(pool, d.index, d.slots, HashOf(data, keyStart, keyLen), d.count-1)
+      END;
+      IF status # Ok THEN error := 0 END
     END;
     IF status # Ok THEN report.line := line; report.column := error+1; report.offset := r.lineStart+error END
   END
 RETURN status END ParseLine;
 
+(** Read src from pos up to limit, a position in src, and leave pos at the
+   first byte not read. scratch holds the line not yet finished, so it must
+   hold lineBytes and be left alone between calls. NeedInput asks for more. *)
 PROCEDURE Feed*(VAR r: Reader; VAR d: Document; VAR pool: Arena.Handle;
                 src: ARRAY OF BYTE; VAR pos: INTEGER; limit: INTEGER;
                 VAR scratch: ARRAY OF BYTE; VAR report: Report): INTEGER;
@@ -276,6 +483,8 @@ BEGIN
   END
 RETURN status END Feed;
 
+(** Say the input has ended: read its last line, if it has no line ending,
+   and complete the document. End means it is ready to read. *)
 PROCEDURE Finish*(VAR r: Reader; VAR d: Document; VAR pool: Arena.Handle;
                   VAR scratch: ARRAY OF BYTE; VAR report: Report): INTEGER;
 VAR empty: ARRAY 1 OF BYTE; pending: Bytes.Range; line: Lines.Line; status, parsed: INTEGER;
@@ -303,71 +512,91 @@ BEGIN
   END
 RETURN status END Finish;
 
-PROCEDURE Find(d: Document; pool: Arena.Handle; key: STRING; VAR found: INTEGER): INTEGER;
-VAR bytes, old: KeyBuffer; n, i, j, rc, status: INTEGER; same: BOOLEAN;
+(* Find the entry of a complete d whose key has the UTF-8 bytes of key. *)
+PROCEDURE Find(d: Document; pool: Arena.Handle; key: STRING; VAR e: Entry): INTEGER;
+VAR bytes: Scalar; n, i, j, k, hash, s, other, at, found, status: INTEGER; same, ended: BOOLEAN;
 BEGIN
   IF ~d.live OR ~d.complete THEN status := InvalidState
   ELSIF Arena.Length(pool, d.owner) # 1 THEN status := Expired
   ELSE
-    status := Ok; n := 0; i := 0;
+    status := Ok; n := 0; hash := 0; i := 0;
     WHILE (i < LEN(key)) & (status = Ok) DO
-      rc := UTF8.Encode(bytes, n, ORD(key[i]));
-      IF rc # UTF8.Ok THEN status := InvalidRange ELSE INC(i) END
+      at := 0;
+      IF UTF8.Encode(bytes, at, ORD(key[i])) # UTF8.Ok THEN status := InvalidRange
+      ELSE
+        INC(n, at); FOR k := 0 TO at-1 DO hash := Mix(hash, bytes[k]) END; INC(i)
+      END
     END;
-    i := 0; found := -1;
-    WHILE (i < d.count) & (found < 0) & (status = Ok) DO
-      IF d.entries[i].keyLen = n THEN
-        rc := Arena.CopyOut(pool, d.entries[i].key, 0, n, old, 0);
-        IF rc # Arena.Ok THEN status := Expired
-        ELSE
-          j := 0; same := TRUE;
-          WHILE same & (j < n) DO same := old[j] = bytes[j]; INC(j) END;
-          IF same THEN found := i END
+    found := -1; ended := d.slots = 0;
+    IF ~ended THEN s := hash MOD d.slots END;
+    WHILE (status = Ok) & ~ended & (found < 0) DO
+      status := Slot(pool, d.index, s, j, other);
+      IF status # Ok THEN
+      ELSIF j < 0 THEN ended := TRUE
+      ELSIF other = hash THEN
+        status := ReadEntry(d, pool, j, e);
+        IF (status = Ok) & (e.keyLen = n) THEN
+          same := TRUE; i := 0; k := e.keyAt;
+          WHILE same & (i < LEN(key)) DO
+            at := 0; ASSERT(UTF8.Encode(bytes, at, ORD(key[i])) = UTF8.Ok);
+            same := Holds(d, pool, k, bytes, at); INC(k, at); INC(i)
+          END;
+          IF same THEN found := j END
         END
       END;
-      INC(i)
+      IF ~ended THEN s := (s+1) MOD d.slots END
     END;
     IF (status = Ok) & (found < 0) THEN status := Missing END
   END
 RETURN status END Find;
 
+(** Read the integer setting key into value. *)
 PROCEDURE GetInt*(d: Document; pool: Arena.Handle; key: STRING; VAR value: INTEGER): INTEGER;
-VAR index, status: INTEGER;
+VAR e: Entry; status: INTEGER;
 BEGIN
-  status := Find(d, pool, key, index);
-  IF status = Ok THEN IF d.entries[index].kind # IntegerKind THEN status := WrongType ELSE value := d.entries[index].integer END END
+  status := Find(d, pool, key, e);
+  IF status = Ok THEN IF e.kind # IntegerKind THEN status := WrongType ELSE value := e.value END END
 RETURN status END GetInt;
 
+(** Read the Boolean setting key into value. *)
 PROCEDURE GetBool*(d: Document; pool: Arena.Handle; key: STRING; VAR value: BOOLEAN): INTEGER;
-VAR index, status: INTEGER;
+VAR e: Entry; status: INTEGER;
 BEGIN
-  status := Find(d, pool, key, index);
-  IF status = Ok THEN IF d.entries[index].kind # BooleanKind THEN status := WrongType ELSE value := d.entries[index].boolean END END
+  status := Find(d, pool, key, e);
+  IF status = Ok THEN IF e.kind # BooleanKind THEN status := WrongType ELSE value := e.value = 1 END END
 RETURN status END GetBool;
 
+(** Copy the UTF-8 bytes of the string setting key into dst from used, and
+   move used past them. *)
 PROCEDURE CopyString*(d: Document; pool: Arena.Handle; key: STRING; VAR dst: ARRAY OF BYTE; VAR used: INTEGER): INTEGER;
-VAR index, status, rc: INTEGER;
+VAR e: Entry; status: INTEGER;
 BEGIN
   IF (used < 0) OR (used > LEN(dst)) THEN status := InvalidRange
   ELSE
-    status := Find(d, pool, key, index);
+    status := Find(d, pool, key, e);
     IF status = Ok THEN
-      IF d.entries[index].kind # StringKind THEN status := WrongType
-      ELSIF d.entries[index].textLen > LEN(dst)-used THEN status := NoSpace
-      ELSE
-        rc := Arena.CopyOut(pool, d.entries[index].text, 0, d.entries[index].textLen, dst, used);
-        IF rc # Arena.Ok THEN status := Expired ELSE INC(used, d.entries[index].textLen) END
+      IF e.kind # StringKind THEN status := WrongType
+      ELSIF e.textLen > LEN(dst)-used THEN status := NoSpace
+      ELSIF e.textLen > 0 THEN
+        IF Arena.CopyOut(pool, d.text.block, e.textAt, e.textLen, dst, used) # Arena.Ok THEN status := Expired
+        ELSE INC(used, e.textLen) END
       END
     END
   END
 RETURN status END CopyString;
 
-PROCEDURE LoadFile*(VAR d: Document; VAR pool: Arena.Handle; path: STRING;
-                    limits: Limits; VAR report: Report): INTEGER;
-VAR r: Reader; file: Files.File; input: ARRAY 256 OF BYTE; scratch: ARRAY MaxLine OF BYTE;
+(** Load the file at path into d and pool, as Begin, Feed and Finish do, reading
+   it into input a piece at a time. scratch must hold lineBytes; input and
+   scratch must be different arrays. *)
+PROCEDURE LoadFile*(VAR d: Document; VAR pool: Arena.Handle; path: STRING; limits: Limits;
+                    VAR input, scratch: ARRAY OF BYTE; VAR report: Report): INTEGER;
+VAR r: Reader; file: Files.File;
     status, opened, ioStatus, n, pos, closeStatus: INTEGER; done: BOOLEAN;
 BEGIN
-  status := Begin(r, d, pool, limits, report); opened := 0; done := FALSE;
+  opened := 0; done := FALSE;
+  IF ~ValidLimits(limits) THEN status := InvalidRange
+  ELSIF LEN(scratch) < limits.lineBytes THEN status := ShortBuffer
+  ELSE status := Begin(r, d, pool, limits, report) END;
   IF status = Ok THEN
     ioStatus := Files.OpenRead(file, path);
     IF ioStatus # IO.Ok THEN status := Abort(r, d, pool, report, IOFailed)

@@ -1,11 +1,19 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
 MODULE Main;
-IMPORT T := TOML, A := Arena;
+IMPORT T := TOML, A := Arena, Text;
+
+CONST Scratch = 4096;
 
 PROCEDURE Append(VAR data: ARRAY OF BYTE; VAR n: INTEGER; text: STRING);
 VAR i: INTEGER;
 BEGIN FOR i := 0 TO LEN(text)-1 DO data[n] := ORD(text[i]); INC(n) END END Append;
 PROCEDURE Line(VAR data: ARRAY OF BYTE; VAR n: INTEGER; text: STRING);
 BEGIN Append(data, n, text); data[n] := 13; data[n+1] := 10; INC(n, 2) END Line;
+
+(* The defaults, with lines no longer than the scratch these tests use. *)
+PROCEDURE Standard(VAR l: T.Limits);
+BEGIN T.Defaults(l); l.lineBytes := Scratch END Standard;
 
 PROCEDURE Feed3(VAR r: T.Reader; VAR d: T.Document; VAR pool: A.Handle;
                 data: ARRAY OF BYTE; n: INTEGER; VAR scratch: ARRAY OF BYTE; VAR report: T.Report): INTEGER;
@@ -22,18 +30,18 @@ RETURN status END Feed3;
 
 PROCEDURE Reject(text: STRING; expected: INTEGER);
 VAR l: T.Limits; r: T.Reader; d: T.Document; a: A.Handle; report: T.Report;
-    input: ARRAY 64 OF BYTE; scratch: ARRAY 4096 OF BYTE; n: INTEGER;
+    input: ARRAY 64 OF BYTE; scratch: ARRAY Scratch OF BYTE; n: INTEGER;
 BEGIN
-  T.Defaults(l); ASSERT(A.Open(a, 8192) = A.Ok); ASSERT(T.Begin(r, d, a, l, report) = T.Ok);
+  Standard(l); ASSERT(A.Open(a, 8192) = A.Ok); ASSERT(T.Begin(r, d, a, l, report) = T.Ok);
   n := 0; Line(input, n, text); ASSERT(Feed3(r, d, a, input, n, scratch, report) = expected);
   ASSERT(A.Used(a) = 0); ASSERT(A.Release(a) = A.Ok)
 END Reject;
 
 PROCEDURE LineLimit;
 VAR l: T.Limits; r: T.Reader; d: T.Document; a: A.Handle; report: T.Report;
-    input: ARRAY 16 OF BYTE; scratch: ARRAY 4096 OF BYTE; n: INTEGER;
+    input: ARRAY 16 OF BYTE; scratch: ARRAY Scratch OF BYTE; n: INTEGER;
 BEGIN
-  T.Defaults(l); l.lineBytes := 5; ASSERT(A.Open(a, 8192) = A.Ok);
+  Standard(l); l.lineBytes := 5; ASSERT(A.Open(a, 8192) = A.Ok);
   ASSERT(T.Begin(r, d, a, l, report) = T.Ok); n := 0; Line(input, n, "long = 2");
   ASSERT(Feed3(r, d, a, input, n, scratch, report) = T.TooLarge);
   ASSERT((report.line = 1) & (report.column = 6) & (report.offset = 5));
@@ -42,15 +50,17 @@ END LineLimit;
 
 PROCEDURE LimitCase(which: INTEGER; over: BOOLEAN);
 VAR l: T.Limits; r: T.Reader; d: T.Document; a: A.Handle; report: T.Report;
-    input: ARRAY 64 OF BYTE; scratch: ARRAY 4096 OF BYTE; n, code: INTEGER;
+    input: ARRAY 64 OF BYTE; scratch: ARRAY Scratch OF BYTE; n, code: INTEGER;
 BEGIN
-  T.Defaults(l); n := 0;
+  Standard(l); n := 0;
   IF which = 1 THEN
     Line(input, n, "x=1"); l.inputBytes := n; IF over THEN DEC(l.inputBytes) END
   ELSIF which = 2 THEN
     l.entries := 1; Line(input, n, "x=1"); IF over THEN Line(input, n, "y=2") END
   ELSIF which = 3 THEN
     l.keyBytes := 1; IF over THEN Line(input, n, "xy=1") ELSE Line(input, n, "x=1") END
+  ELSIF which = 5 THEN
+    l.lineBytes := 8; IF over THEN Line(input, n, "long = 22") ELSE Line(input, n, "long = 2") END
   ELSE
     l.valueBytes := 1; Append(input, n, "x="); input[n] := 34; INC(n); input[n] := 97; INC(n);
     IF over THEN input[n] := 98; INC(n) END;
@@ -65,22 +75,271 @@ END LimitCase;
 
 PROCEDURE BadEscape;
 VAR l: T.Limits; r: T.Reader; d: T.Document; a: A.Handle; report: T.Report;
-    input: ARRAY 16 OF BYTE; scratch: ARRAY 4096 OF BYTE; n: INTEGER;
+    input: ARRAY 16 OF BYTE; scratch: ARRAY Scratch OF BYTE; n: INTEGER;
 BEGIN
-  T.Defaults(l); ASSERT(A.Open(a, 8192) = A.Ok); ASSERT(T.Begin(r, d, a, l, report) = T.Ok);
+  Standard(l); ASSERT(A.Open(a, 8192) = A.Ok); ASSERT(T.Begin(r, d, a, l, report) = T.Ok);
   n := 0; Append(input, n, "x="); input[n] := 34; INC(n); input[n] := 92; INC(n); input[n] := 113; INC(n); input[n] := 34; INC(n); input[n] := 10; INC(n);
   ASSERT(Feed3(r, d, a, input, n, scratch, report) = T.Syntax);
   ASSERT((report.line = 1) & (report.column = 5) & (report.offset = 4));
   ASSERT(A.Release(a) = A.Ok)
 END BadEscape;
 
+(* Defaults accepts 1 MiB and nothing tighter. *)
+PROCEDURE DefaultLimits;
+VAR l: T.Limits;
+BEGIN
+  T.Defaults(l);
+  ASSERT((l.inputBytes = 1048576) & (l.lineBytes = l.inputBytes) & (l.entries = l.inputBytes)
+         & (l.keyBytes = l.inputBytes) & (l.valueBytes = l.inputBytes))
+END DefaultLimits;
+
+(* Limits no load could keep to are refused, and nothing changes. *)
+PROCEDURE BadLimits;
+VAR l: T.Limits; r: T.Reader; d: T.Document; a: A.Handle; report: T.Report;
+    input: ARRAY 8 OF BYTE; scratch: ARRAY Scratch OF BYTE; i: INTEGER;
+BEGIN
+  ASSERT(A.Open(a, 8192) = A.Ok);
+  FOR i := 1 TO 5 DO
+    Standard(l);
+    IF i = 1 THEN l.inputBytes := -1 ELSIF i = 2 THEN l.lineBytes := 0 ELSIF i = 3 THEN l.entries := -1
+    ELSIF i = 4 THEN l.keyBytes := 0 ELSE l.valueBytes := -1 END;
+    ASSERT(T.Begin(r, d, a, l, report) = T.InvalidRange);
+    ASSERT(T.LoadFile(d, a, "missing.toml", l, input, scratch, report) = T.InvalidRange);
+    ASSERT(A.Used(a) = 0)
+  END;
+  ASSERT(A.Release(a) = A.Ok)
+END BadLimits;
+
+(* A scratch shorter than the longest line is refused before anything is read. *)
+PROCEDURE ShortScratch;
+VAR l: T.Limits; r: T.Reader; d: T.Document; a: A.Handle; report: T.Report;
+    input: ARRAY 8 OF BYTE; small: ARRAY 4 OF BYTE; pos: INTEGER;
+BEGIN
+  Standard(l); l.lineBytes := LEN(small) + 1; ASSERT(A.Open(a, 8192) = A.Ok);
+  ASSERT(T.LoadFile(d, a, "missing.toml", l, input, small, report) = T.ShortBuffer);
+  ASSERT(A.Used(a) = 0);
+  ASSERT(T.Begin(r, d, a, l, report) = T.Ok);
+  input[0] := 120; pos := 0;
+  ASSERT((T.Feed(r, d, a, input, pos, 1, small, report) = T.ShortBuffer) & (pos = 0));
+  ASSERT(T.Finish(r, d, a, small, report) = T.ShortBuffer);
+  ASSERT(A.Release(a) = A.Ok)
+END ShortScratch;
+
+(* Put the decimal digits of n into data from used. *)
+PROCEDURE Digits(VAR data: ARRAY OF BYTE; VAR used: INTEGER; n: INTEGER);
+BEGIN
+  IF n >= 10 THEN Digits(data, used, n DIV 10) END;
+  data[used] := 48 + n MOD 10; INC(used)
+END Digits;
+
+(* Thousands of entries, each found by its key, and a repeat of an early one
+   found after the index has grown many times. *)
+PROCEDURE Many;
+CONST Count = 5000;
+VAR l: T.Limits; r: T.Reader; d, none: T.Document; a: A.Handle; report: T.Report;
+    line: ARRAY 32 OF BYTE; scratch: ARRAY Scratch OF BYTE; i, n, pos, value: INTEGER;
+BEGIN
+  Standard(l); ASSERT(A.Open(a, 4194304) = A.Ok);
+  ASSERT(T.Begin(r, d, a, l, report) = T.Ok);
+  FOR i := 0 TO Count-1 DO
+    n := 0; Append(line, n, "key"); Digits(line, n, i); Append(line, n, " = "); Digits(line, n, i * 7); line[n] := 10; INC(n);
+    pos := 0; ASSERT(T.Feed(r, d, a, line, pos, n, scratch, report) = T.NeedInput)
+  END;
+  ASSERT(T.Finish(r, d, a, scratch, report) = T.End);
+  FOR i := 0 TO Count-1 DO
+    value := -1; ASSERT((T.GetInt(d, a, "key" + Text.FromInt(i), value) = T.Ok) & (value = i * 7))
+  END;
+  value := -1; ASSERT((T.GetInt(d, a, "key" + Text.FromInt(Count), value) = T.Missing) & (value = -1));
+  ASSERT(A.Reset(a) = A.Ok); d := none;
+  ASSERT(T.Begin(r, d, a, l, report) = T.Ok);
+  FOR i := 0 TO Count-1 DO
+    n := 0; Append(line, n, "key"); Digits(line, n, i); Append(line, n, " = 1"); line[n] := 10; INC(n);
+    pos := 0; ASSERT(T.Feed(r, d, a, line, pos, n, scratch, report) = T.NeedInput)
+  END;
+  n := 0; Line(line, n, "key7 = 2"); pos := 0;
+  ASSERT(T.Feed(r, d, a, line, pos, n, scratch, report) = T.Duplicate);
+  ASSERT((report.line = Count + 1) & (report.previousLine = 8) & (A.Used(a) = 0));
+  ASSERT(A.Release(a) = A.Ok)
+END Many;
+
+(* A key and a value longer than any fixed buffer would hold, when the
+   limits allow them, and refused one byte past each limit. *)
+PROCEDURE Long;
+CONST Key = 300; Value = 3000;
+VAR l: T.Limits; r: T.Reader; d, none: T.Document; a: A.Handle; report: T.Report;
+    input, scratch, out: ARRAY Scratch OF BYTE; i, n, used, code, round: INTEGER; key: STRING;
+BEGIN
+  ASSERT(A.Open(a, 65536) = A.Ok);
+  FOR round := 0 TO 2 DO
+    Standard(l);
+    IF round = 1 THEN l.keyBytes := Key - 1 ELSIF round = 2 THEN l.valueBytes := Value - 1 END;
+    n := 0; FOR i := 1 TO Key DO input[n] := 107; INC(n) END;
+    Append(input, n, " = "); input[n] := 34; INC(n);
+    FOR i := 1 TO Value DO input[n] := 118; INC(n) END;
+    input[n] := 34; INC(n);
+    ASSERT(T.Begin(r, d, a, l, report) = T.Ok);
+    code := Feed3(r, d, a, input, n, scratch, report);
+    IF round = 0 THEN
+      ASSERT(code = T.NeedInput); ASSERT(T.Finish(r, d, a, scratch, report) = T.End);
+      used := 0; ASSERT(T.CopyString(d, a, "", out, used) = T.Missing);
+      key := ""; FOR i := 1 TO Key DO key := key + "k" END;
+      used := 0; ASSERT(T.CopyString(d, a, key, out, used) = T.Ok);
+      ASSERT((used = Value) & (out[0] = 118) & (out[Value - 1] = 118));
+      ASSERT(A.Reset(a) = A.Ok)
+    ELSE
+      ASSERT(code = T.NeedInput); ASSERT(T.Finish(r, d, a, scratch, report) = T.TooLarge);
+      ASSERT(A.Used(a) = 0)
+    END;
+    d := none
+  END;
+  ASSERT(A.Release(a) = A.Ok)
+END Long;
+
+(* An Arena that fills while the document grows stops the load and is given
+   back empty. *)
+PROCEDURE Crowded;
+VAR l: T.Limits; r: T.Reader; d: T.Document; a: A.Handle; report: T.Report;
+    line: ARRAY 32 OF BYTE; scratch: ARRAY Scratch OF BYTE; i, n, pos, status: INTEGER;
+BEGIN
+  Standard(l); ASSERT(A.Open(a, 600) = A.Ok);
+  ASSERT(T.Begin(r, d, a, l, report) = T.Ok);
+  i := 0; status := T.NeedInput;
+  WHILE status = T.NeedInput DO
+    n := 0; Append(line, n, "k"); Digits(line, n, i); Append(line, n, " = true"); line[n] := 10; INC(n);
+    pos := 0; status := T.Feed(r, d, a, line, pos, n, scratch, report); INC(i)
+  END;
+  ASSERT((status = T.StorageFull) & (i > 1) & (report.line = i) & (A.Used(a) = 0));
+  ASSERT(A.Release(a) = A.Ok)
+END Crowded;
+
+(* Open a pool of capacity bytes and load data[0..n) into a fresh d, in pieces
+   of three. *)
+PROCEDURE Load(VAR d: T.Document; VAR a: A.Handle; capacity: INTEGER; data: ARRAY OF BYTE; n: INTEGER);
+VAR l: T.Limits; r: T.Reader; report: T.Report; scratch: ARRAY Scratch OF BYTE; none: T.Document;
+BEGIN
+  d := none; Standard(l); ASSERT(A.Open(a, capacity) = A.Ok); ASSERT(T.Begin(r, d, a, l, report) = T.Ok);
+  ASSERT(Feed3(r, d, a, data, n, scratch, report) = T.NeedInput);
+  ASSERT(T.Finish(r, d, a, scratch, report) = T.End)
+END Load;
+
+(* Load data[0..n), which must fail with expected at line and column, and leave
+   the pool empty. *)
+PROCEDURE Fail(data: ARRAY OF BYTE; n, expected, line, column: INTEGER);
+VAR l: T.Limits; r: T.Reader; d: T.Document; a: A.Handle; report: T.Report;
+    scratch: ARRAY Scratch OF BYTE;
+BEGIN
+  Standard(l); ASSERT(A.Open(a, 8192) = A.Ok); ASSERT(T.Begin(r, d, a, l, report) = T.Ok);
+  ASSERT(Feed3(r, d, a, data, n, scratch, report) = expected);
+  ASSERT((report.line = line) & (report.column = column) & (A.Used(a) = 0));
+  ASSERT(A.Release(a) = A.Ok)
+END Fail;
+
+(* Escapes with hexadecimal digits of either case, and one that is not a digit. *)
+PROCEDURE Escapes;
+VAR d: T.Document; a: A.Handle; input: ARRAY 64 OF BYTE; out: ARRAY 8 OF BYTE; n, used: INTEGER;
+BEGIN
+  n := 0; Append(input, n, "x = "); input[n] := 34; INC(n);
+  input[n] := 92; INC(n); Append(input, n, "u00e9"); input[n] := 92; INC(n); Append(input, n, "U000000C9");
+  input[n] := 34; INC(n); input[n] := 10; INC(n);
+  Load(d, a, 8192, input, n);
+  used := 0; ASSERT(T.CopyString(d, a, "x", out, used) = T.Ok);
+  ASSERT((used = 4) & (out[0] = 0C3H) & (out[1] = 0A9H) & (out[2] = 0C3H) & (out[3] = 89H));
+  ASSERT(A.Release(a) = A.Ok);
+  n := 0; Append(input, n, "x = "); input[n] := 34; INC(n);
+  input[n] := 92; INC(n); Append(input, n, "u00g9"); input[n] := 34; INC(n); input[n] := 10; INC(n);
+  Fail(input, n, T.Syntax, 1, 10)
+END Escapes;
+
+(* Underscores between digits, a zero before a digit, and one past either end
+   of the range, refused at the digit that goes past it. *)
+PROCEDURE Integers;
+VAR d: T.Document; a: A.Handle; input: ARRAY 64 OF BYTE; n, value: INTEGER;
+BEGIN
+  n := 0; Line(input, n, "x = 1_000"); Line(input, n, "y = 10_0"); Load(d, a, 8192, input, n);
+  ASSERT((T.GetInt(d, a, "x", value) = T.Ok) & (value = 1000));
+  ASSERT((T.GetInt(d, a, "y", value) = T.Ok) & (value = 100));
+  ASSERT(A.Release(a) = A.Ok);
+  Reject("x = 09", T.Syntax);
+  n := 0; Line(input, n, "x = 9223372036854775808"); Fail(input, n, T.TooLarge, 1, 23);
+  n := 0; Line(input, n, "x = -9223372036854775809"); Fail(input, n, T.TooLarge, 1, 24)
+END Integers;
+
+(* Keys whose hashes are equal: each is found, and a key is not found by one
+   it begins. *)
+PROCEDURE Collisions;
+VAR d: T.Document; a: A.Handle; input: ARRAY 64 OF BYTE; n, value: INTEGER;
+BEGIN
+  n := 0; Line(input, n, "Aa = 1"); Line(input, n, "BB = 2"); Load(d, a, 8192, input, n);
+  ASSERT((T.GetInt(d, a, "Aa", value) = T.Ok) & (value = 1));
+  ASSERT((T.GetInt(d, a, "BB", value) = T.Ok) & (value = 2));
+  ASSERT(A.Release(a) = A.Ok);
+  (* The two keys below hash alike, and the second begins the first. *)
+  n := 0; Line(input, n, "'`ag}tfolugrgi0' = 1"); Load(d, a, 8192, input, n);
+  value := 7; ASSERT((T.GetInt(d, a, "`ag}tfolugrgi", value) = T.Missing) & (value = 7));
+  ASSERT((T.GetInt(d, a, "`ag}tfolugrgi0", value) = T.Ok) & (value = 1));
+  ASSERT(A.Release(a) = A.Ok)
+END Collisions;
+
+(* A repeat names where the first one was, even when its hash is shared. *)
+PROCEDURE RepeatAt;
+VAR l: T.Limits; r: T.Reader; d: T.Document; a: A.Handle; report: T.Report;
+    input: ARRAY 64 OF BYTE; scratch: ARRAY Scratch OF BYTE; n: INTEGER;
+BEGIN
+  Standard(l); ASSERT(A.Open(a, 8192) = A.Ok); ASSERT(T.Begin(r, d, a, l, report) = T.Ok);
+  n := 0; Line(input, n, "Aa = 1"); Line(input, n, "BB = 2"); Line(input, n, "Aa = 3");
+  ASSERT(Feed3(r, d, a, input, n, scratch, report) = T.Duplicate);
+  ASSERT((report.line = 3) & (report.previousLine = 1) & (report.previousOffset = 0));
+  ASSERT(A.Release(a) = A.Ok)
+END RepeatAt;
+
+(* A document of one empty key with an empty string. *)
+PROCEDURE Empty;
+VAR d: T.Document; a: A.Handle; input: ARRAY 16 OF BYTE; out: ARRAY 4 OF BYTE; n, used: INTEGER;
+BEGIN
+  n := 0; input[n] := 34; input[n+1] := 34; INC(n, 2); Append(input, n, " = ");
+  input[n] := 34; input[n+1] := 34; INC(n, 2); input[n] := 10; INC(n);
+  Load(d, a, 8192, input, n);
+  used := 2; ASSERT((T.CopyString(d, a, "", out, used) = T.Ok) & (used = 2));
+  ASSERT(A.Release(a) = A.Ok)
+END Empty;
+
+(* A malformed line after accepted ones, a key with no equals sign, and what
+   may and may not follow a value. *)
+PROCEDURE Malformed;
+VAR d: T.Document; a: A.Handle; input: ARRAY 64 OF BYTE; out: ARRAY 8 OF BYTE; n, value, used: INTEGER;
+BEGIN
+  n := 0; Line(input, n, "a = 1"); Line(input, n, "b = 2"); Line(input, n, "kkkk = 3"); Line(input, n, "kk");
+  Fail(input, n, T.Syntax, 4, 3);
+  Reject("x : 1", T.Syntax); Reject("x = 1 y", T.Unsupported);
+  n := 0; Line(input, n, "x = 1 # note"); Line(input, n, "s = 'ab'"); Load(d, a, 8192, input, n);
+  ASSERT((T.GetInt(d, a, "x", value) = T.Ok) & (value = 1));
+  used := LEN(out) + 1; ASSERT((T.CopyString(d, a, "s", out, used) = T.InvalidRange) & (used = LEN(out) + 1));
+  used := -1; ASSERT((T.CopyString(d, a, "s", out, used) = T.InvalidRange) & (used = -1));
+  ASSERT(A.Release(a) = A.Ok)
+END Malformed;
+
+(* Four settings with keys of two bytes take exactly 743 bytes: the token of
+   one byte; index slots of 16 bytes, 2, then 4, then 8 of them (224); entries
+   of 72 bytes, room for 1, 2 and 4 (504); key text, room for 2, 4 and 8 bytes
+   (14). A store grows only when what comes next does not fit, so an Arena of
+   exactly that size holds them. *)
+PROCEDURE Fits;
+VAR d: T.Document; a: A.Handle; input: ARRAY 64 OF BYTE; n, i: INTEGER; flag: BOOLEAN;
+BEGIN
+  n := 0; FOR i := 0 TO 3 DO Append(input, n, "k"); Digits(input, n, i); Line(input, n, " = true") END;
+  Load(d, a, 743, input, n);
+  ASSERT(A.Used(a) = 743);
+  FOR i := 0 TO 3 DO flag := FALSE; ASSERT((T.GetBool(d, a, "k" + Text.FromInt(i), flag) = T.Ok) & flag) END;
+  ASSERT(A.Release(a) = A.Ok)
+END Fits;
+
 PROCEDURE main(): INTEGER;
 VAR limits: T.Limits; r, otherReader, thirdReader: T.Reader; d, otherDoc, freshDoc, thirdDoc: T.Document;
     a, b, tiny: A.Handle; report: T.Report; input: ARRAY 256 OF BYTE;
-    scratch: ARRAY 4096 OF BYTE; out: ARRAY 8 OF BYTE;
+    scratch: ARRAY Scratch OF BYTE; out: ARRAY 8 OF BYTE;
     n, i, pos, value, used, status: INTEGER; flag: BOOLEAN;
 BEGIN
-  T.Defaults(limits); ASSERT(A.Open(a, 65536) = A.Ok); ASSERT(A.Open(b, 65536) = A.Ok);
+  Standard(limits); ASSERT(A.Open(a, 65536) = A.Ok); ASSERT(A.Open(b, 65536) = A.Ok);
   ASSERT(T.Begin(r, d, a, limits, report) = T.Ok);
   value := 99; ASSERT((T.GetInt(d, a, "port", value) = T.InvalidState) & (value = 99));
   n := 0; Line(input, n, "port = 8080"); Line(input, n, "x = 1");
@@ -92,8 +351,7 @@ BEGIN
   n := 0; Line(input, n, "port = 8080"); Line(input, n, "x = 1"); Line(input, n, "  port = 2");
   ASSERT(Feed3(otherReader, otherDoc, b, input, n, scratch, report) = T.Duplicate);
   ASSERT((report.line = 3) & (report.column = 3) & (report.offset = 22) & (report.previousLine = 1) & (report.previousColumn = 1) & (report.previousOffset = 0));
-  ASSERT((T.GetInt(d, a, "port", value) = T.Ok) & (value = 8080));
-  ASSERT(A.Used(b) = 0);
+  ASSERT((T.GetInt(d, a, "port", value) = T.Ok) & (value = 8080) & (A.Used(b) = 0));
   ASSERT(T.Begin(otherReader, otherDoc, b, limits, report) = T.Ok);
   n := 0; Append(input, n, "name = "); input[n] := 34; INC(n); Append(input, n, "a#b"); input[n] := 34; INC(n); input[n] := 13; input[n+1] := 10; INC(n, 2);
   Line(input, n, "literal = 'x#y'");
@@ -153,6 +411,13 @@ BEGIN
   ASSERT(A.Used(tiny) = 0); ASSERT(A.Release(tiny) = A.Ok);
   Reject("x = 0.5", T.Unsupported); Reject("x = 0e3", T.Unsupported); Reject("x = 0x10", T.Unsupported);
   Reject("x = 01", T.Syntax); Reject("x = 0_1", T.Syntax); LineLimit; BadEscape;
-  FOR i := 1 TO 4 DO LimitCase(i, FALSE); LimitCase(i, TRUE) END
+  FOR i := 1 TO 5 DO LimitCase(i, FALSE); LimitCase(i, TRUE) END;
+  Standard(limits); ASSERT(A.Open(b, 8192) = A.Ok); otherDoc := freshDoc;
+  ASSERT(T.LoadFile(otherDoc, b, "", limits, input, scratch, report) = T.IOFailed);
+  ASSERT(A.Used(b) = 0); value := 42;
+  ASSERT((T.GetInt(otherDoc, b, "port", value) = T.InvalidState) & (value = 42));
+  ASSERT(A.Release(b) = A.Ok);
+  DefaultLimits; BadLimits; ShortScratch; Many; Long; Crowded;
+  Escapes; Integers; Collisions; RepeatAt; Empty; Malformed; Fits
 RETURN 0 END main;
 END Main.
